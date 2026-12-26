@@ -86,6 +86,7 @@ export function apply(ctx, config = {}) {
     },
     output:textOutput,
     async execute(args,exec) {
+      state.onForeground?.()
       const {action='search',query,languages,sites,mode,depth,attended}=args
       const input={query,languages,sites,mode,depth,attended}
       switch (action) {

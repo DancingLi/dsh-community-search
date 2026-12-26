@@ -7,7 +7,8 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { lookup as resolveHost } from 'node:dns/promises'
 import { BlockList } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { cleanLink } from './search.js'
+import { cleanLink, hasAccountInfo } from './search.js'
+import { pageParameters, validatePage } from './parameters.js'
 
 const run = promisify(execFile)
 const searchBox = /\bsearchbox\b|(?:textbox|combobox).*?(?:search|搜|查找|検索|검색|찾기|such|recherch|chercher)/i
@@ -41,7 +42,11 @@ export function bridge(config = {}) {
     } catch (err) {
       signal?.throwIfAborted()
       if (err.code === 'ENOENT') throw Error('找不到 Browser Skill 的 bsk，请检查安装目录或配置 browserPath')
-      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|no_browser|browser_disconnected|not_found/i.exec(String(err.stderr) + String(err.stdout))?.[0]
+      const message=String(err.stderr)+String(err.stdout)
+      if (/incognito access is disabled|allow in incognito|incognito_(?:disabled|not_allowed)|incognito (?:is )?not supported/i.test(message)) {
+        throw Object.assign(Error('Browser Skill 需要扩展的无痕访问权限。未使用普通窗口，请在扩展详情检查“允许在无痕模式下运行”。'),{code:'INCOGNITO_REQUIRED'})
+      }
+      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|no_browser|browser_disconnected|not_found/i.exec(message)?.[0]
       throw Error(`Browser Skill ${args[0]}: ${code || 'operation failed'}`)
     }
     return stdout.trim() ? JSON.parse(stdout) : {}
@@ -63,15 +68,44 @@ function safeUrl(raw) {
 
 function textArg(text) {
   if (typeof text !== 'string' || !text.trim() || /[\r\n\x00]/.test(text) || text.length > 180) throw Error('查询应为单行短语')
+  if (hasAccountInfo(text)) throw Error('请移除账号信息')
   return text
+}
+
+function controlLabel(snap,ref) {
+  if (!/^@e\d+$/.test(ref)) throw Error('使用刚刚观察到的 @eN 控件')
+  return snap.observation.text.split('\n').map(s=>s.trim()).find(s=>s.startsWith(`${ref} `))?.slice(ref.length+1).split(' [ctx:')[0]
+}
+
+function contentLabel(snap,ref) {
+  const label=controlLabel(snap,ref)
+  if (!label || !/^(?:image|img|figure|video|canvas|heading)\s+\S/i.test(label) || dangerous.test(label) || /profile|account|avatar|userpic|portrait|头像|用户|個人|アイコン|프로필|계정|profil|compte|konto/i.test(label)) throw Error('截图只支持可核对的内容图片、视频、画布或标题 ref')
+  return label
 }
 
 export class Browser {
   constructor({ledger, idx, locks, cli, signal, attachments, attended = false, browserId, abort, lookup=resolveHost}) {
     Object.assign(this,{ledger,idx,locks,cli,signal,attachments,attended,browserId,abort,lookup})
     this.langs = ledger.plan.groups[idx]
+    this.parameters = pageParameters(this.langs)
+    this.diagnostics = {calls:0,emptyCalls:0,errors:{},paused:false}
+    this.consecutiveEmpty = 0
     this.scope = `cs-${randomUUID()}`
     this.unavailable = new Set()
+  }
+
+  async start() {
+    const profile=this.browserId ? ['--browser',this.browserId] : []
+    let info
+    try {
+      info=await this.invoke(['session','start','--incognito','--no-focus',...profile],false)
+    } catch (err) {
+      this.started=err.code!=='INCOGNITO_REQUIRED'
+      throw err
+    }
+    this.started=true
+    this.session=info.session_id
+    if (info.incognito===false || !info.browser_instance_id || !this.session) throw Object.assign(Error('无法确认无痕会话'),{code:'INCOGNITO_REQUIRED'})
   }
 
   async close() {
@@ -104,10 +138,12 @@ export class Browser {
       else this.current = url.href
     } catch { reason = 'redirect' }
     if (risk.test(sample)) reason = 'restricted'
+    if (!reason && hasAccountInfo(sample)) reason = 'account'
     if (!reason && challenge.test(sample)) reason = 'verification'
     if (!reason && (login.test(`${snap.url}\n${sample}`) || /(?:textbox|input) [^\n]*(?:type="password"|one-time-code|登录密码|验证码)/i.test(text))) reason = 'login'
     this.reason = reason
     if (reason) {
+      this.snapshot={tab_id:snap.tab_id,session_id:snap.session_id}
       this.ledger.issue(this.lang,this.current,reason)
       this.ledger.pausedSites.set(this.site,reason)
       return { blocked:reason, helpAvailable:this.canHelp(), hint:'Switch to another public source. Never solve challenges.' }
@@ -118,7 +154,7 @@ export class Browser {
   }
 
   canHelp() {
-    return this.attended && ['login','verification'].includes(this.reason) && !this.ledger.helpedSites.has(this.site)
+    return this.attended && this.reason==='verification' && !this.ledger.helpedSites.has(this.site)
   }
 
   checkSite(site,lang,url) {
@@ -146,12 +182,13 @@ export class Browser {
     this.ledger.rows[lang].current = undefined
     this.snapshot = this.reason = undefined
     this.started = true
-    const profile = this.browserId && !this.session ? ['--browser',this.browserId] : []
+    const profile = this.session ? [] : ['--incognito',...(this.browserId ? ['--browser',this.browserId] : [])]
     try {
       const snap = await this.invoke(['open', u.href, '--no-focus', '--wait-until','domcontentloaded', '--timeout-ms','15000', '--full', '--max-tokens','2600', ...profile],false)
       return this.inspect(snap)
     } catch (err) {
-      this.ledger.issue(lang,u.href,/timeout|timed_out/i.test(err.message)?'timeout':'unavailable')
+      if (err.code==='INCOGNITO_REQUIRED' && !this.session) this.started=false
+      this.ledger.issue(lang,u.href,err.code==='INCOGNITO_REQUIRED'?'incognito-required':/timeout|timed_out/i.test(err.message)?'timeout':'unavailable')
       this.reason = 'unavailable'
       this.unavailable.add(site)
       this.locks.delete(site)
@@ -161,8 +198,8 @@ export class Browser {
     }
   }
 
-  async observe(find) {
-    const args = ['sync','--full','--max-tokens','2600']
+  async observe(find,full=false) {
+    const args = ['sync','--full','--max-tokens',full?'0':'2600']
     if (find) {
       const fresh=await this.observe()
       if (fresh.blocked) return fresh
@@ -205,8 +242,32 @@ export class Browser {
   }
 
   async perform(a) {
+    const stats=this.diagnostics
+    if (stats.paused) throw Error('GROUP_PAUSED 本组已暂停，请停止调用')
+    stats.calls++
+    if (stats.calls===1) {
+      stats.firstFields=Object.keys(this.parameters.properties).filter(k=>Object.hasOwn(a ?? {},k))
+      stats.firstEmpty=false
+    }
+    try {
+      validatePage(a,this.parameters)
+      this.consecutiveEmpty=0
+    } catch (error) {
+      const code=error.code
+      stats.errors[code]=(stats.errors[code] ?? 0)+1
+      if (code!=='EMPTY_ARGUMENTS') this.consecutiveEmpty=0
+      else {
+        if (stats.calls===1) stats.firstEmpty=true
+        stats.emptyCalls++
+        if (++this.consecutiveEmpty===2) {
+          stats.paused=true
+          this.onPause?.()
+          throw Error('GROUP_PAUSED 连续两次空参数，缺少 action 和 lang，本组已暂停')
+        }
+      }
+      throw error
+    }
     const { action, lang, ref, text } = a
-    if (!this.langs.includes(lang)) throw Error('未分配该语言')
     const row = this.ledger.rows[lang]
     const limits = this.ledger.plan.limits
     if (action === 'exchange') {
@@ -216,6 +277,12 @@ export class Browser {
     }
     if (action === 'cite') {
       if (this.lang !== lang || !this.snapshot || this.reason) throw Error('只能引用当前已打开的原始页面')
+      if (a.url && safeUrl(a.url).href!==row.current) throw Error('引用网址必须与当前页面相同')
+      if (a.originalUrl) safeUrl(a.originalUrl)
+      const normalize=s=>s.trim().replace(/\s+/g,' ')
+      const visible=this.snapshot.observation.text?.slice(0,7500)
+      if (!visible?.trim()) throw Error('当前页面未读到原文')
+      if (a.quote!==undefined && (!a.quote.trim() || a.quote.length>240 || !normalize(visible).includes(normalize(a.quote)))) throw Error('摘录必须是当前可见原文中的短句，最多 240 字符')
       this.ledger.record(lang,a)
       return { recorded:row.current }
     }
@@ -225,7 +292,7 @@ export class Browser {
     if (this.lang !== lang || !this.snapshot) throw Error('请先打开这个语言的来源')
     if (action === 'help' && this.canHelp()) {
       this.ledger.helpedSites.add(this.site)
-      const result = await this.invoke(['request-help','--tab-id',String(this.snapshot.tab_id),'--timeout','2m','--prompt',`请在 ${this.site} 亲自完成登录或验证，完成后交还控制。`],false)
+      const result = await this.invoke(['request-help','--tab-id',String(this.snapshot.tab_id),'--timeout','2m','--prompt',`请在 ${this.site} 亲自完成访客验证并交还控制，保持未登录。`],false)
       if (!['continued','completed'].includes(result.status ?? result.outcome)) throw Error('未确认验证完成，请切换来源')
       const fresh=await this.observe()
       if (!fresh.blocked) this.ledger.pausedSites.delete(this.site)
@@ -238,24 +305,28 @@ export class Browser {
     if (action === 'screenshot') {
       if (!this.attachments || row.screenshots >= limits.screenshots) throw Error('Screenshot budget unavailable')
       const tab=this.snapshot.tab_id
-      const before=await this.observe()
+      const target=contentLabel(this.snapshot,ref)
+      const before=await this.observe(undefined,true)
       if (before.blocked) return before
+      if (this.snapshot.truncated || this.snapshot.observation.truncated) return {blocked:'incomplete-snapshot'}
+      if (this.ledger.helpedSites.has(this.site) || ['google.com','bing.com','duckduckgo.com'].includes(this.site)) return {blocked:'privacy'}
       if (!tab || tab!==this.snapshot.tab_id) throw Error('标签页发生变化，请重新观察')
+      if (contentLabel(this.snapshot,ref)!==target) throw Error('截图目标发生变化，请重新观察')
       row.screenshots++
       const dir = await mkdtemp(join(tmpdir(),'community-view-'))
       const path = join(dir,'view.png')
       try {
-        await this.invoke(['screenshot','--out',path,'--tab-id',String(tab)],false)
-        const after=await this.observe()
+        await this.invoke(['screenshot','--out',path,'--tab-id',String(tab),'--ref',ref],false)
+        const after=await this.observe(undefined,true)
         if (after.blocked) return after
-        if (tab!==this.snapshot.tab_id || before.url!==after.url) throw Error('页面发生变化，已丢弃截图')
+        if (this.snapshot.truncated || this.snapshot.observation.truncated) return {blocked:'incomplete-snapshot'}
+        if (tab!==this.snapshot.tab_id || before.url!==after.url || contentLabel(this.snapshot,ref)!==target) throw Error('页面发生变化，已丢弃截图')
         if ((await stat(path)).size > 8*1024*1024) throw Error('截图过大')
         const image = await this.attachments.saveImage({data:await readFile(path),mediaType:'image/png'})
         return { url:this.current, image }
       } finally { await rm(dir,{recursive:true,force:true}) }
     }
-    if (!/^@e\d+$/.test(ref)) throw Error('使用刚刚观察到的 @eN 控件')
-    const label = this.snapshot.observation.text.split('\n').map(s=>s.trim()).find(s=>s.startsWith(`${ref} `))?.slice(ref.length+1).split(' [ctx:')[0]
+    const label = controlLabel(this.snapshot,ref)
     if (!label || dangerous.test(label)) throw Error('控件不可见或不属于只读操作')
     if (action === 'search' && searchBox.test(label)) {
       const value = textArg(text)

@@ -16,10 +16,22 @@ export function domain(value) {
   return host
 }
 
+const email = /@[\p{L}\d._-]{1,190}\.[\p{L}]{2,63}/u
+const accountMarkers = /\b(?:google[ -]?(?:account|konto)|compte google|switch accounts?|manage your account|signed in as|sign out|log out|account menu|profile menu)\b|(?:帐号|账号|帳戶|账户|アカウント|계정)\s*:|Google\s*(?:账号|帐号|账户|帳戶|アカウント|계정)|切换[帐账]号|退出登录|我的账户|个人中心|ログアウト|로그아웃|se déconnecter|abmelden/iu
+const accountLabel = /\b(?:my account|mon compte|mein konto|your profile)\b/i
+const accountControl = /(?:^|\b(?:button|link|menuitem|img|image)\s+)[\s"']*(?:my account|mon compte|mein konto|your profile)\b/im
+
+export function hasAccountInfo(text) {
+  const value=String(text).normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g,'')
+  return email.test(value.replace(/%(?:25)*40|&#(?:0*64|x0*40);|&commat;/gi,'@').replace(/%2e/gi,'.')) || accountMarkers.test(value) || accountControl.test(value)
+}
+
 export function cleanLink(input) {
   const u = new URL(input)
   domain(u.hostname)
   if (u.protocol !== 'https:' || u.port || u.password || u.username) throw Error('仅允许公开 HTTPS 链接')
+  const decoded=decodeURIComponent(u.href.replace(/\+/g,' '))
+  if (hasAccountInfo(decoded) || accountLabel.test(decoded)) throw Error('拒绝含账号信息的链接')
   for (const key of [...u.searchParams.keys()]) {
     if (/^(utm_|ref$|fbclid|gclid|spm|share_|tracking)|token|authorization|auth|session|secret|signature|password|cookie|ticket|key$|^code$/i.test(key)) u.searchParams.delete(key)
   }
@@ -27,15 +39,21 @@ export function cleanLink(input) {
   return u
 }
 
-export function plan({ query, languages, sites = [], workers, depth = 'deep', mode = 'hybrid' }) {
+function domains(sites) {
+  if (!Array.isArray(sites) || sites.length>12 || sites.some(s=>typeof s!=='string')) throw Error('每组最多指定 12 个补充域名')
+  return sites.map(domain)
+}
+
+export function plan({ query, languages, sites = [], sitesByLanguage = {}, workers, depth = 'deep', mode = 'hybrid' }) {
   if (typeof query !== 'string' || !query.trim() || query.length > 1000) throw Error('搜索问题需要 1 到 1000 字符')
   if (!['quick','deep'].includes(depth) || !['semantic','visual','hybrid'].includes(mode)) throw Error('无效的搜索模式')
   languages ??= Object.keys(catalog)
   if (!Array.isArray(languages) || !languages.length || languages.some(l => !Object.hasOwn(catalog,l))) throw Error('语言仅支持 zh en de fr ja ko')
-  if (!Array.isArray(sites) || sites.length > 12) throw Error('最多指定 12 个补充域名')
+  if (!sitesByLanguage || typeof sitesByLanguage!=='object' || Array.isArray(sitesByLanguage) || Object.keys(sitesByLanguage).some(l=>!Object.hasOwn(catalog,l))) throw Error('请按语言代码设置补充站点')
   const ids = [...new Set(languages)]
-  const extra = sites.map(domain)
-  const sources = Object.fromEntries(ids.map(l => [l,[...new Set([...extra,...catalog[l]])]]))
+  const extra = domains(sites)
+  const local = Object.fromEntries(Object.entries(sitesByLanguage).map(([l,list])=>[l,domains(list)]))
+  const sources = Object.fromEntries(ids.map(l => [l,[...new Set([...(local[l] ?? []),...extra,...catalog[l]])]]))
   workers ??= depth === 'quick' ? 1 : 2
   if (!Number.isInteger(workers) || workers < 1 || workers > 6) throw Error('子代理数应为 1 到 6')
   const groups = Array.from({ length: Math.min(workers,ids.length) }, () => [])
@@ -50,6 +68,13 @@ export function plan({ query, languages, sites = [], workers, depth = 'deep', mo
 export function assertRoute(route, allowed) {
   if (!route?.provider || !route.model || !allowed?.some(r => r.provider === route.provider && r.model === route.model)) throw Error('请在 DSH 的子代理设置中选择允许的提供商和模型。没有切换模型。')
   return route
+}
+
+function threadKey(link) {
+  const url=cleanLink(link)
+  url.hash=''
+  url.searchParams.sort()
+  return url.href
 }
 
 export class Ledger {
@@ -75,11 +100,18 @@ export class Ledger {
     if (!row.issues.some(i => i.site === site && i.reason === reason)) row.issues.push({ site, reason })
   }
 
-  record(lang, { note, stance = 'context', lead = '', location = '' }) {
+  record(lang, { note, stance = 'context', lead = '', location = '', date = '', quote = '', relation = 'original', originalUrl }) {
     const row = this.rows[lang]
     if (!row?.current || !note?.trim() || !['support','against','context'].includes(stance)) throw Error('请先访问来源并提供可核对的证据')
+    if ([note,lead,location,date,quote].some(hasAccountInfo)) throw Error('证据中不能包含账号信息')
+    const url=new URL(row.current)
+    if ((url.pathname==='/' && !/[?&](?:p|id|tid|post|thread)=/i.test(url.search)) ||
+        /(?:^|\.)(?:google\.com|bing\.com|duckduckgo\.com)$/.test(url.hostname) ||
+        /\/(?:search|search_results|results)(?:[/.]|$)/i.test(url.pathname) || url.searchParams.has('q')) throw Error('请打开原文，首页和搜索结果不能作为证据')
+    if (!['original','retelling'].includes(relation) || (originalUrl && relation!=='retelling')) throw Error('只有转述可以附上指向原文的链接')
     if (row.notes.length >= this.plan.limits.notes) throw Error('该语言的证据条数已达上限')
-    row.notes.push({ lang, url: row.current, note: note.trim().slice(0,480), stance, lead: lead.trim().slice(0,96), location: location.trim().slice(0,100) })
+    row.notes.push({ lang, url:row.current, note:note.trim().slice(0,480), stance, lead:lead.trim().slice(0,96), location:location.trim().slice(0,100),
+      date:date.trim().slice(0,64),quote:quote.trim().slice(0,240),relation,...(originalUrl ? {originalUrl:threadKey(originalUrl)} : {}) })
   }
 
   finish(idx) {
@@ -100,17 +132,26 @@ export class Ledger {
   report() {
     const pages = new Map()
     const coverage = {}
+    const retellings=[]
     for (const [lang,row] of Object.entries(this.rows)) {
-      const state = row.notes.length ? 'evidence' : row.issues.length ? 'blocked' : row.pages.size ? 'visited' : 'unvisited'
+      const state = row.notes.some(n=>n.relation==='original') ? 'evidence' : row.issues.length ? 'blocked' : row.pages.size ? 'visited' : 'unvisited'
       coverage[lang] = { state, sites:[...new Set([...row.pages].map(p => new URL(p).hostname))], pages:row.pages.size, issues:row.issues, steps:row.steps, screenshots:row.screenshots }
       for (const item of row.notes) {
-        const u = new URL(item.url)
-        u.hash = ''
-        u.searchParams.sort()
-        if (!pages.has(u.href)) pages.set(u.href, { url: u.href, items: [] })
-        pages.get(u.href).items.push(item)
+        if (item.relation==='retelling') {
+          retellings.push(item)
+          continue
+        }
+        const url=threadKey(item.url)
+        if (!pages.has(url)) pages.set(url, { url, items: [], retellings:[] })
+        pages.get(url).items.push(item)
       }
     }
-    return { coverage, threads:[...pages.values()] }
+    const unverifiedRetellings=[]
+    for (const item of retellings) {
+      const original=pages.get(item.originalUrl)
+      if (original) original.retellings.push(item)
+      else unverifiedRetellings.push(item)
+    }
+    return { coverage, sourceCount:pages.size, threads:[...pages.values()], unverifiedRetellings }
   }
 }

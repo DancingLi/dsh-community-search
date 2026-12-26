@@ -13,6 +13,7 @@ if (process.env.COMMUNITY_PUBLIC_SMOKE !== 'yes') {
   const b = new Browser({idx:0,ledger,locks:new Map(),cli:bridge(),attachments,signal:AbortSignal.timeout(90000)})
   const act = (action,args) => b.act({lang:'en',action,...args})
   try {
+    await b.start()
     await act('open',{url:'https://steamcommunity.com/app/1675200/discussions/1/'})
     const view = await act('view',{text:'Search discussions'})
     const ref = view.untrustedPage.match(/(@e\d+) textbox "Search discussions"/)?.[1]
@@ -32,8 +33,12 @@ if (process.env.COMMUNITY_PUBLIC_SMOKE !== 'yes') {
       assert.ok(expanded.untrustedPage.includes('per-device toggle'))
       console.log('Expanded release note verified')
     }
-    const screenshot = await act('screenshot')
-    assert.ok(screenshot.image.width > 100)
-    console.log('Viewport image verified',screenshot.image)
+    const page=await act('view')
+    const target=page.untrustedPage?.match(/(@e\d+) (?:heading|image|img|video|figure) "[^"\n]*Steam Deck/i)?.[1]
+    if (target) {
+      const screenshot=await act('screenshot',{ref:target})
+      assert.ok(screenshot.image?.width>0)
+      console.log('Cropped content image verified',screenshot.image)
+    } else console.log('No eligible Steam Deck element, screenshot skipped')
   } finally { await b.close() }
 }

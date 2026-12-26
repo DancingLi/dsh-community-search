@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Community search",
-    "description": "Ask for community search in Chinese, English, German, French, Japanese and Korean. Two suggested subagents use Browser Skill to check original discussions. Ask to configure community search to select a model, effort, workers and updates. Page text and optional screenshots use the selected model and its quota. Verification is skipped by default. Pinned Git installs check this project’s stable releases."
+    "description": "Ask to preview a community search plan or search six languages. Searches require Browser Skill incognito access. Keep incognito windows signed out. Choose a model, workers and reasoning effort, then verify the groups. Page text and optional screenshots go to the selected model and use its quota. Retry failed languages separately. Ask to configure community search to manage dispatch and updates."
   }
 }

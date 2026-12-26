@@ -1,0 +1,13 @@
+node_modules/
+*.tgz
+*.log
+*.png
+*.jpg
+*.webp
+*.local
+.env*
+.npmrc
+coverage/
+out/
+artifacts/
+SHA256SUMS

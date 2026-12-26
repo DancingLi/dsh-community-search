@@ -1,0 +1,7 @@
+- insert:
+    - id: community-search
+      name: dsh-community-search
+      config:
+        dispatch: ask
+        workers: 2
+        autoUpdate: true

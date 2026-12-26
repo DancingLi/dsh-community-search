@@ -56,6 +56,8 @@ export class Ledger {
   constructor(p) {
     this.plan = p
     this.rows = Object.fromEntries(Object.keys(p.sources).map(l => [l, { pages: new Set(), issues: [], notes: [], steps: 0, screenshots: 0 }]))
+    this.pausedSites = new Map()
+    this.helpedSites = new Set()
     this.done = new Set()
     this.ready = Promise.withResolvers()
   }

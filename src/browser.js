@@ -71,8 +71,7 @@ export class Browser {
     Object.assign(this,{ledger,idx,locks,cli,signal,attachments,attended,browserId,abort,lookup})
     this.langs = ledger.plan.groups[idx]
     this.scope = `cs-${randomUUID()}`
-    this.blocked = new Set()
-    this.helped = new Set()
+    this.unavailable = new Set()
   }
 
   async close() {
@@ -97,7 +96,7 @@ export class Browser {
     this.session = snap.session_id
     this.snapshot = snap
     const text = snap.observation.text || ''
-    const sample = `${snap.title || ''}\n${text.slice(0,7500)}`
+    const sample = `${snap.title || ''}\n${text}`
     let reason
     try {
       const url = safeUrl(snap.url)
@@ -110,7 +109,7 @@ export class Browser {
     this.reason = reason
     if (reason) {
       this.ledger.issue(this.lang,this.current,reason)
-      this.blocked.add(this.site)
+      this.ledger.pausedSites.set(this.site,reason)
       return { blocked:reason, helpAvailable:this.canHelp(), hint:'Switch to another public source. Never solve challenges.' }
     }
     this.ledger.visit(this.lang,this.current)
@@ -119,7 +118,15 @@ export class Browser {
   }
 
   canHelp() {
-    return this.attended && ['login','verification'].includes(this.reason) && !this.helped.has(this.site)
+    return this.attended && ['login','verification'].includes(this.reason) && !this.ledger.helpedSites.has(this.site)
+  }
+
+  checkSite(site,lang,url) {
+    const reason = this.ledger.pausedSites.get(site)
+    if (reason) this.ledger.issue(lang,url,reason)
+    if (reason || this.unavailable.has(site)) throw Error('该站点已暂停，换用其他来源')
+    const owner = this.locks.get(site)
+    if (owner && owner !== this.scope) throw Error('Site busy. Choose a different site.')
   }
 
   async open(lang, raw, discovered = false) {
@@ -127,12 +134,10 @@ export class Browser {
     const site = siteKey(u.hostname)
     const candidates = [...this.ledger.plan.sources[lang], 'www.google.com','www.bing.com','duckduckgo.com']
     if (!discovered && !candidates.some(h => u.hostname === h || u.hostname.endsWith(`.${h}`))) throw Error('从搜索结果点击目录外来源，或在计划中指定域名')
-    if (this.blocked.has(site)) throw Error('该站点已暂停，换用其他来源')
-    if (this.locks.has(site) && this.locks.get(site)!==this.scope) throw Error('Site busy. Choose a different site.')
+    this.checkSite(site,lang,u.href)
     await checkHost(u.hostname,this.lookup)
     this.signal?.throwIfAborted()
-    const owner = this.locks.get(site)
-    if (owner && owner !== this.scope) throw Error('Site busy. Choose a different site.')
+    this.checkSite(site,lang,u.href)
     this.locks.set(site,this.scope)
     const previous = this.site
     this.site = site
@@ -148,7 +153,7 @@ export class Browser {
     } catch (err) {
       this.ledger.issue(lang,u.href,/timeout|timed_out/i.test(err.message)?'timeout':'unavailable')
       this.reason = 'unavailable'
-      this.blocked.add(site)
+      this.unavailable.add(site)
       this.locks.delete(site)
       throw err
     } finally {
@@ -219,11 +224,11 @@ export class Browser {
     if (action === 'open') return this.open(lang,a.url)
     if (this.lang !== lang || !this.snapshot) throw Error('请先打开这个语言的来源')
     if (action === 'help' && this.canHelp()) {
-      this.helped.add(this.site)
+      this.ledger.helpedSites.add(this.site)
       const result = await this.invoke(['request-help','--tab-id',String(this.snapshot.tab_id),'--timeout','2m','--prompt',`请在 ${this.site} 亲自完成登录或验证，完成后交还控制。`],false)
       if (!['continued','completed'].includes(result.status ?? result.outcome)) throw Error('未确认验证完成，请切换来源')
       const fresh=await this.observe()
-      if (!fresh.blocked) this.blocked.delete(this.site)
+      if (!fresh.blocked) this.ledger.pausedSites.delete(this.site)
       return fresh
     }
     if (this.reason) throw Error('页面不可用，已停止该站点的操作')

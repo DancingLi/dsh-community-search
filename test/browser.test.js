@@ -59,6 +59,29 @@ test('同域互斥，读到验证码不截图也不重试，无人值守留下�
   assert.equal(locks.size,0)
 })
 
+test('同一检索中，其他检索员在站点解锁后仍会跳过已触发验证的站点',async()=>{
+  const {open,browser,snap,ledger,locks,cli,commands}=setup({languages:['en','de'],sites:['reddit.com']})
+  snap.observation.text='请完成人机验证'
+  assert.equal((await open()).blocked,'verification')
+  await browser.close()
+  const other=new api.Browser({idx:1,ledger,locks,cli,lookup:browser.lookup})
+  const action={action:'open',lang:'de',url:'https://reddit.com/'}
+  await assert.rejects(other.act(action),/暂停/)
+  assert.equal(commands.filter(a=>a[0]==='open').length,1)
+  snap.observation.text='Public discussion'
+  const next=new api.Browser({idx:1,ledger:new Ledger(ledger.plan),locks,cli,lookup:browser.lookup})
+  assert.ok((await next.act(action)).untrustedPage)
+  await next.close()
+})
+
+test('检查完整浏览器快照中超出模型阅读长度的账号警告',async()=>{
+  const {open,snap}=setup()
+  snap.observation.text='x'.repeat(7600)+'\nAccount restricted'
+  const result=await open()
+  assert.equal(result.blocked,'restricted')
+  assert.equal(result.untrustedPage,undefined)
+})
+
 test('浏览器输入结果未知只重新观察，不重复提交，语义模式没有截图预算', async () => {
   const {open,snap,step,commands,ledger} = setup({mode:'semantic'})
   await open()

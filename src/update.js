@@ -70,6 +70,7 @@ export function watch(ctx,config,state,{read=github,initialMs=60000}={}) {
       if (controller.signal.aborted || checking) return
       checking=run(true).then(result=>{
         state.updates.last=result
+        state.updates.lastCheckedAt=new Date().toISOString()
         if (result.reason==='nested-hmr') state.onForeground=arm
       }).finally(()=>{checking=undefined;state.updating=false})
     }

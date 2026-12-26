@@ -108,6 +108,7 @@ test('安装完成后仅运行一次启动检查，更新不会嵌套在热加�
   await wait(40)
   assert.deepEqual(f.calls,['ok'])
   assert.equal(f.state.updates.last.state,'applied')
+  assert.ok(Number.isFinite(Date.parse(f.state.updates.lastCheckedAt)))
 })
 
 test('无关包不重置计时，失败后预览保留自动升级诊断且隐藏路径',async t=>{
@@ -116,7 +117,9 @@ test('无关包不重置计时，失败后预览保留自动升级诊断且隐�
   f.settled('unrelated')
   await wait(40)
   assert.deepEqual(f.calls,['nested'])
+  const checked=f.state.updates.lastCheckedAt
   assert.equal((await f.state.check()).state,'available')
+  assert.equal(f.state.updates.lastCheckedAt,checked)
   const last=f.state.updates.last
   assert.equal(last.state,'failed')
   assert.equal(last.errorCode,'operation-error')

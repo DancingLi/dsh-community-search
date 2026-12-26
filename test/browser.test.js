@@ -153,3 +153,20 @@ test('提交后暂时无法同步时，只补读一次并禁止重复提交',asy
   assert.equal(syncs,3)
   await assert.rejects(step('cite',{note:'不能引用旧页'}))
 })
+
+test('打开站点只等待文档就绪，图片和广告加载不阻塞正文', async()=>{
+  const {browser,open,cli,commands}=setup()
+  browser.cli=async args=>{
+    if(args[0]==='open' && args[args.indexOf('--wait-until')+1]!=='domcontentloaded') throw Error('timed out waiting for lifecycle load, last observed DOMContentLoaded')
+    return cli(args)
+  }
+  assert.ok((await open()).untrustedPage)
+  const nav=commands[0]
+  assert.equal(nav[nav.indexOf('--timeout-ms')+1],'15000')
+  assert.equal(commands.length,1)
+})
+
+test('网页加载超时的回执保留错误码，忽略网页地址和错误详情', async()=>{
+  const cli=api.bridge({browserPath:process.execPath})
+  await assert.rejects(cli(['-e',`process.stderr.write(JSON.stringify({code:'timeout',message:'private site'}));process.exitCode=4`,'--']),/^Error: Browser Skill -e: timeout$/)
+})

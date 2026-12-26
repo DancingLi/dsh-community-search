@@ -1,6 +1,6 @@
 {
   "name": "dsh-community-search",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Six-language community research using DSH subagents and Browser Skill",
   "private": true,
   "type": "module",

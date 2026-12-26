@@ -41,7 +41,7 @@ export function bridge(config = {}) {
     } catch (err) {
       signal?.throwIfAborted()
       if (err.code === 'ENOENT') throw Error('找不到 Browser Skill 的 bsk，请检查安装目录或配置 browserPath')
-      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|no_browser|browser_disconnected|not_found/i.exec(String(err.stderr) + String(err.stdout))?.[0]
+      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|no_browser|browser_disconnected|not_found/i.exec(String(err.stderr) + String(err.stdout))?.[0]
       throw Error(`Browser Skill ${args[0]}: ${code || 'operation failed'}`)
     }
     return stdout.trim() ? JSON.parse(stdout) : {}
@@ -143,10 +143,10 @@ export class Browser {
     this.started = true
     const profile = this.browserId && !this.session ? ['--browser',this.browserId] : []
     try {
-      const snap = await this.invoke(['open', u.href, '--no-focus', '--full', '--max-tokens','2600', ...profile],false)
+      const snap = await this.invoke(['open', u.href, '--no-focus', '--wait-until','domcontentloaded', '--timeout-ms','15000', '--full', '--max-tokens','2600', ...profile],false)
       return this.inspect(snap)
     } catch (err) {
-      this.ledger.issue(lang,u.href,'unavailable')
+      this.ledger.issue(lang,u.href,/timeout|timed_out/i.test(err.message)?'timeout':'unavailable')
       this.reason = 'unavailable'
       this.blocked.add(site)
       this.locks.delete(site)

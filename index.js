@@ -70,6 +70,7 @@ export function apply(ctx, config = {}) {
       task.skill=!!tools.getRegistration?.('skill',agent)
       const restriction = tools.restrict({allow:task.skill ? ['skill'] : []})
       const unregister = tools.register(workerTool(task,agent.id))
+      task.child.diagnostics.skillToolAllowed=task.skill
       return ()=>{unregister();restriction()}
     })
     task.verified=true

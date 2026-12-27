@@ -137,6 +137,20 @@ test('区分后台服务无法自动启动和未连接浏览器，不透传机�
   }
 })
 
+test('服务未运行且自动启动被禁用时不清理不存在的会话',async()=>{
+  const {browser,commands}=setup()
+  const cli=api.bridge({browserPath:process.execPath})
+  const message='ensure daemon is running: automatic daemon startup is disabled (BSK_AUTO_START=0); private@example.org'
+  browser.cli=async args=>{
+    commands.push(args[0])
+    if(args[0]==='session') return cli(['-e',`process.stderr.write(${JSON.stringify(message)});process.exitCode=2`,'--'])
+  }
+  try {
+    await assert.rejects(browser.start(),err=>err.code==='BROWSER_DAEMON_UNAVAILABLE' && !err.message.includes('@'))
+  } finally { await browser.close() }
+  assert.deepEqual(commands,['session'])
+})
+
 test('权限拒绝时不创建普通会话、不再关闭不存在的会话',async()=>{
   const {browser,open}=setup()
   const commands=[]

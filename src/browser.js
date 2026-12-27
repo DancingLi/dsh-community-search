@@ -46,8 +46,8 @@ export function bridge(config = {}) {
       if (/incognito access is disabled|allow in incognito|incognito_(?:disabled|not_allowed|required)|incognito (?:is )?not supported/i.test(message)) {
         throw Object.assign(Error('Browser Skill 需要扩展的无痕访问权限。未使用普通窗口，请在扩展详情检查“允许在无痕模式下运行”。'),{code:'INCOGNITO_REQUIRED'})
       }
-      if (/automatic daemon startup failed|cannot start an independent Windows daemon/i.test(message)) {
-        throw Object.assign(Error('Browser Skill 后台服务启动失败，请检查 bsk status'),{code:'BROWSER_DAEMON_UNAVAILABLE'})
+      if (/automatic daemon startup (?:failed|is disabled)|cannot start an independent Windows daemon/i.test(message)) {
+        throw Object.assign(Error('Browser Skill 后台服务不可用，请检查 bsk status'),{code:'BROWSER_DAEMON_UNAVAILABLE'})
       }
       if (/no_browser|browser_disconnected/i.test(message)) {
         throw Object.assign(Error('Browser Skill 未连接浏览器，请检查 bsk browsers'),{code:'BROWSER_DISCONNECTED'})
@@ -90,7 +90,8 @@ function contentLabel(snap,ref) {
   return label
 }
 
-const noSession = new Set(['INCOGNITO_REQUIRED','BROWSER_CLI_NOT_FOUND','BROWSER_DAEMON_UNAVAILABLE','BROWSER_DISCONNECTED'])
+const connectionErrors = new Set(['BROWSER_CLI_NOT_FOUND','BROWSER_DAEMON_UNAVAILABLE','BROWSER_DISCONNECTED'])
+const noSession = new Set(['INCOGNITO_REQUIRED',...connectionErrors])
 
 function validId(value) {
   return typeof value==='string' && /^[^-\s\p{C}][^\s\p{C}]*$/u.test(value)
@@ -312,10 +313,11 @@ export class Browser {
         errors.BROWSER_ISOLATION_LOST=(errors.BROWSER_ISOLATION_LOST ?? 0)+1
         this.onIsolationLost?.()
       } else if (!this.diagnostics.paused && !this.signal?.aborted) {
-        const code=validated ? (a.action==='cite'?'CITE_FAILED':'PAGE_ACTION_FAILED') : err.code
+        const code=!validated || connectionErrors.has(err.code) ? err.code : (a.action==='cite'?'CITE_FAILED':'PAGE_ACTION_FAILED')
         const errors=this.diagnostics.errors
         errors[code]=(errors[code] ?? 0)+1
-        if (!this.pendingCitations.has(lang) || code==='CITE_FAILED') this.failures.set(lang,code)
+        const keepConnection=code==='PAGE_ACTION_FAILED' && connectionErrors.has(this.failures.get(lang))
+        if (!keepConnection && (!this.pendingCitations.has(lang) || code==='CITE_FAILED')) this.failures.set(lang,code)
         if (lang && a.action==='cite') this.pendingCitations.add(lang)
       }
       if (/user_aborted/.test(err.message)) this.abort?.()

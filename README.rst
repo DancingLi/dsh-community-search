@@ -44,7 +44,9 @@
 * ``no-evidence`` 表示所有请求语言均已访问，未报告阻碍，也没有采集到原文证据。这不能证明社区里没有相关讨论。
 * ``partial`` 表示已有页面访问记录，但存在执行缺口或只在部分语言取得原文。``complete`` 表示所有语言均取得原文且没有未解决的问题。``interrupted`` 表示任务中断。已取得的证据仍保留。
 
-若 ``startedWorkers`` 为 0，请查看各组的 ``reason`` 。``BROWSER_CLI_NOT_FOUND`` 表示找不到 bsk，``BROWSER_DAEMON_UNAVAILABLE`` 表示后台服务启动失败，``BROWSER_DISCONNECTED`` 表示未连接浏览器。遇到 ``INCOGNITO_REQUIRED`` 请检查扩展的无痕权限和指定的浏览器实例。插件在无法确认无痕会话时停止该组，不会切换到普通窗口。
+若 ``startedWorkers`` 为 0，请查看各组的 ``reason`` 。``BROWSER_CLI_NOT_FOUND`` 表示找不到 bsk，``BROWSER_DAEMON_UNAVAILABLE`` 表示后台服务启动失败或服务未运行且自动启动已禁用，``BROWSER_DISCONNECTED`` 表示未连接浏览器。遇到 ``INCOGNITO_REQUIRED`` 请检查扩展的无痕权限和指定的浏览器实例。插件在无法确认无痕会话时停止该组，不会切换到普通窗口。
+
+排查问题时请记录检索回执中的 ``pluginVersion`` 和各组的 ``diagnostics`` 。``skillToolAllowed`` 表示检索员创建时插件是否允许调用技能工具读取 browser-skill，未到该阶段时省略。技能是否安装和成功读取还需核对实际调用。浏览过程中识别到的服务和连接故障码保留在 ``diagnostics.errors`` 中，后续站点暂停提示不会覆盖尚未恢复的连接故障。
 
 检索中若浏览器回执显示会话、实例或无痕状态与启动时不符，受影响的组会停止并报告 ``BROWSER_ISOLATION_LOST`` 。其他组可继续检索。请检查 Browser Skill 的连接和实例选择，确认无痕环境安全后再补查。
 

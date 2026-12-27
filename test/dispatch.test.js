@@ -107,6 +107,46 @@ for(const workers of [1,3,6]) test(`${workers} 人六语隔离检索首调完整
   assert.doesNotMatch(JSON.stringify(report),/Fictional Lee|fake@example.org/)
 })
 
+test('搜索回执带本次运行版本，便于核实运行的发行包',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  const version=(await f.run({action:'status'})).updates.version
+  assert.equal((await f.run()).pluginVersion,version)
+})
+
+test('逐组记录插件是否允许读取浏览器技能',async t=>{
+  const f=host({...config,workers:3})
+  t.after(f.cleanup)
+  for (const allowed of [false,true]) {
+    f.ctx.skillAvailable=allowed
+    const r=await f.run()
+    assert.deepEqual(r.workers.map(w=>w.diagnostics.skillToolAllowed),[allowed,allowed,allowed])
+  }
+})
+
+test('页面调用保留浏览器故障，暂停提示不覆盖原始诊断，不泄露任意错误码',async t=>{
+  const f=host({...config,workers:1})
+  t.after(f.cleanup)
+  f.ctx.research=async(group,act)=>{
+    for (const lang of group) {
+      const args={action:'open',lang,url:`https://${posts[lang]}/thread/1`}
+      await assert.rejects(act(args))
+      await assert.rejects(act(args),/已暂停/)
+    }
+    await act({action:'exchange',lang:'en'})
+  }
+  for(const code of ['BROWSER_DAEMON_UNAVAILABLE','BROWSER_DISCONNECTED','BROWSER_CLI_NOT_FOUND','PRIVATE_SENTINEL']){
+    f.ctx.pageText=()=>{throw Object.assign(Error('private@example.org'),{code})}
+    const r=await f.run({languages:['en','ja']})
+    const reason=code==='PRIVATE_SENTINEL'?'PAGE_ACTION_FAILED':code
+    assert.equal(r.state,'blocked')
+    assert.equal(r.workers[0].reason,reason)
+    for(const lang of ['en','ja'])assert.ok(r.coverage[lang].issues.some(i=>i.reason===reason))
+    assert.equal(r.workers[0].diagnostics.errors[reason],code==='PRIVATE_SENTINEL'?4:2)
+    assert.doesNotMatch(JSON.stringify(r),/PRIVATE_SENTINEL|private@example/)
+  }
+})
+
 test('无痕不可用时在启动计费子代理前停止，报告明确区分浏览器权限',async t=>{
   const f=host()
   t.after(f.cleanup)

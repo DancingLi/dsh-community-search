@@ -25,14 +25,27 @@ export function releaseState(current,next) {
   return patch>currentPatch || (patch===currentPatch && pre) ? 'available':'current'
 }
 
+function latestVersion(release) {
+  const tag=release?.tag_name
+  if (typeof tag!=='string' || tag[0]!=='v' || release.draft!==false || release.prerelease!==false || release.html_url!==`https://github.com/${repo}/releases/tag/${tag}`) return
+  if (stable.test(tag.slice(1))) return tag.slice(1)
+}
+
+export async function releaseInfo(signal) {
+  try {
+    const latest=latestVersion(await github('releases/latest',signal))
+    if (latest) return {latest,state:releaseState(version,latest)}
+  } catch { signal?.throwIfAborted() }
+  return {state:'unknown'}
+}
+
 export async function update({manager,apply=false,busy=()=>false,read=github,signal,starting=()=>{}}) {
   if (!manager) return {state:'no-manager'}
   const installed = (await manager.listBundles({names:[name]})).find(item=>item.name===name)
   if (!installed?.installed || !installed.enabled || installed.update!=='git' || !pinned.test(installed.source) || installed.version!==version) return {state:'not-pinned',version}
   if (busy()) return {state:'busy'}
-  const release = await read('releases/latest',signal)
-  const next = release.tag_name?.slice(1)
-  if (release.draft !== false || release.prerelease !== false || release.tag_name !== `v${next}` || release.html_url !== `https://github.com/${repo}/releases/tag/v${next}`) return {state:'invalid-release'}
+  const next=latestVersion(await read('releases/latest',signal))
+  if (!next) return {state:'invalid-release'}
   const state=releaseState(version,next)
   if (state!=='available') return {state,version,...(state==='major-change'?{next}:{})}
   const {sha} = await read(`commits/v${next}`,signal)

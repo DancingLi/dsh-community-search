@@ -111,6 +111,6 @@ export async function readyBrowser(options,selector,signal) {
   if (typeof b?.instance_id!=='string' || !/^[^-\s\p{C}][^\s\p{C}]*$/u.test(b.instance_id)) throw failure('BROWSER_STATUS_FAILED',info)
   const selected={...info,extensionVersion:version(b.extension_version),extensionProtocol:version(b.extension_protocol_version)}
   if (b.unresponsive) throw failure('BROWSER_DISCONNECTED',selected)
-  if (b.version_skew || !info.protocol || info.protocol!==selected.extensionProtocol) throw failure('BROWSER_PROTOCOL_MISMATCH',selected)
+  if (b.version_skew || !info.protocol?.startsWith('2.') || info.protocol!==selected.extensionProtocol) throw failure('BROWSER_PROTOCOL_MISMATCH',selected)
   return {id:b.instance_id,info:{...selected,connected:true}}
 }

@@ -1,6 +1,7 @@
 import { catalog, plan } from './src/search.js'
 import { choose, confirmSelection, dispatch, preflight, previewPlan, routes, updateQuestion } from './src/dispatch.js'
 import { watch } from './src/update.js'
+import { doctor } from './src/doctor.js'
 import { openExample, searchParameters, validateSearch } from './src/parameters.js'
 
 export const name = 'community-search'
@@ -80,18 +81,19 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(()=>ctx.tools.register({
     name:'community_search',
-    description:'多语社区搜索。Search public communities in six languages with DSH subagents. Preview with action=plan and query. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
+    description:'六语社区搜索。action=doctor checks GitHub releases, model settings and a temporary incognito session, starting Browser Skill if needed. No workers. Use action=plan with query to preview. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
     parameters:searchParameters,
     output:textOutput,
     async execute(args,exec) {
       validateSearch(args)
-      state.onForeground?.()
       const {action='search',retryId,...input}=args
+      if (action!=='doctor') state.onForeground?.()
       switch (action) {
         case 'sources':return JSON.stringify(catalog)
         case 'status':return JSON.stringify({dispatch:config.dispatch ?? 'ask',workers:config.workers ?? 2,allowed:routes(ctx,exec.agent),model:config.model,provider:config.provider,effort:config.effort,active:state.active.size,updates:state.updates})
         case 'check_update':return JSON.stringify(await state.check())
         case 'plan':return JSON.stringify(await previewPlan(ctx,exec,config,input))
+        case 'doctor':
         case 'configure_updates':
         case 'configure':
         case 'retry':
@@ -99,6 +101,7 @@ export function apply(ctx, config = {}) {
           if (state.updating) throw Error('插件正在升级，请在升级完成后使用')
           state.inUse++
           try {
+            if (action==='doctor') return JSON.stringify(await doctor(ctx,state,config,input,exec))
             if (action==='search' || action==='retry') return JSON.stringify(await dispatch(ctx,state,config,input,exec,retryId))
             return JSON.stringify(await configure(ctx,exec,config,action==='configure_updates'))
           }

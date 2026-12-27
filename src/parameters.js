@@ -5,7 +5,7 @@ const object = (properties,required=[]) => ({type:'object',properties,required,a
 const langs = Object.keys(catalog)
 
 export const searchParameters = object({
-  action:{...str('Default search. retry requires user confirmation. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','plan','sources','status','configure','configure_updates','check_update']),default:'search'},
+  action:{...str('Default search. doctor checks GitHub releases, models and groups, may start Browser Skill and tests a temporary incognito session. No site navigation or workers. retry requires confirmation. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
   retryId:str('For retry only. Pass the last retry.id with no other search parameters.'),
   query:str('Required for search and plan. Public question only, 1–1000 characters. Never put model settings here.'),
   languages:{type:'array',items:{type:'string',enum:langs},description:'Non-empty array, e.g. ["zh","en"]. All six by default.'},
@@ -14,10 +14,10 @@ export const searchParameters = object({
   selection:{...object({
     provider:str('Authorized provider ID'),model:str('Exact model ID'),
     reasoning_effort:str('Supported effort ID or default'),workers:{type:'integer',enum:[1,2,3,4,5,6]}
-  },['provider','model','reasoning_effort','workers']),description:'For plan/search, pass the user’s exact one-time choice. Search still requires confirmation.'},
+  },['provider','model','reasoning_effort','workers']),description:'For doctor/plan/search, pass the user’s exact one-time choice. Search still requires confirmation.'},
   timeline:{...object({
     tree:str('Existing tree ID'),tasks:object(Object.fromEntries(langs.map(l=>[l,{type:'string'}])))
-  },['tree','tasks']),description:'For plan/search with Timeline, map each requested language to its assigned task ID. IDs use 1–80 letters, digits or _ . : # -.'},
+  },['tree','tasks']),description:'For doctor/plan/search with Timeline, map each requested language to its assigned task ID. IDs use 1–80 letters, digits or _ . : # -.'},
   depth:str('deep exchanges leads. quick uses one worker.',['deep','quick']),
   mode:str('hybrid uses screenshots only when needed.',['hybrid','semantic','visual']),
   attended:{type:'boolean',description:'Offer interactive help with verification. Default skip.'}
@@ -114,11 +114,11 @@ export function validateSearch(args) {
   if (['plan','search'].includes(args.action ?? 'search')) {
     requireFields(args,['query'],'','。预览示例 {"action":"plan","query":"耳机断连"}')
     if (args.query.length>1000) fail('INVALID_FIELD','query 最多 1000 字符')
-  } else if (args.selection || args.timeline) fail('INVALID_FIELD','selection 和 timeline 仅适用于 plan 或 search')
+  } else if (args.action!=='doctor' && (args.selection || args.timeline)) fail('INVALID_FIELD','selection 和 timeline 仅适用于 doctor、plan 或 search')
   if (args.timeline) {
     const {tree,tasks}=args.timeline
     validateId(tree,'timeline.tree')
-    requireFields(tasks,args.languages ?? langs,'timeline.tasks.')
+    if (args.action!=='doctor') requireFields(tasks,args.languages ?? langs,'timeline.tasks.')
     for (const [lang,id] of Object.entries(tasks)) validateId(id,`timeline.tasks.${lang}`)
   }
 }

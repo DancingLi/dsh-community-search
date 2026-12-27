@@ -135,6 +135,7 @@ export class Browser {
     const instance=info?.browser_instance_id
     if (!validId(info?.session_id) || !validId(instance) || (info.incognito!==undefined && info.incognito!==true)) throw isolationError()
     if (this.browserId && this.browserId!==instance) {
+      if (this.diagnostics.browser?.connected) throw isolationError()
       const browsers=await this.cli(['browsers'],this.signal)
       if (!Array.isArray(browsers)) throw isolationError()
       const matches=browsers.filter(b=>b?.label===this.browserId || b?.instance_id===this.browserId)
@@ -381,7 +382,9 @@ export class Browser {
     if (action === 'exchange') {
       if (this.exchanged || this.ledger.plan.depth!=='deep') throw Error('仅限深度检索交换一次线索')
       this.exchanged=true
-      return {untrustedTerms:await this.ledger.exchange(this.idx,this.signal)}
+      const untrustedTerms=await this.ledger.exchange(this.idx,this.signal)
+      this.diagnostics.returnedTerms=untrustedTerms.length
+      return {untrustedTerms}
     }
     if (action === 'cite') {
       if (this.lang !== lang || !this.snapshot || this.reason) throw Error('只能引用当前已打开的原始页面')

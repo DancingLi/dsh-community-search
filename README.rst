@@ -1,7 +1,7 @@
 六语社区搜索 · DSH Community Search
 ======================================
 
-本页介绍 ``1.1.0-rc.3`` 候选版。正式版自动更新不会安装候选版。升级前请确认 Browser Skill 已获无痕访问权限。
+本页介绍 ``1.1.0-rc.4`` 候选版。正式版自动更新不会安装候选版。升级前请确认 Browser Skill 已获无痕访问权限。
 
 想知道某个固件升级后，哪些用户遇到了同一个故障，又有哪些人按相同步骤无法复现？在 DeepSeek Harness 里试试下面这句话。
 
@@ -18,6 +18,23 @@
 4. 要执行搜索时说“用六语社区搜索查……”。先选人数和模型，再选该模型支持的思考等级，最后核对模型、等级、模式及分组并确认。默认建议两人，快速检索为一人。可选人数受并发数和语言数限制。取消、跳过必要选择或授权失效时不会换用主模型。
 5. ``effort`` 记录所选等级。选择 ``default`` 时，插件使用 DSH 解析的模型默认等级，无法确定时 ``effectiveEffort`` 显示 ``unknown`` 。确认后会再查模型授权、思考等级、图片能力和可用人数。自动分派和补查也会检查人数，语言数和快速模式可以限制人数，并发不足时会停止并提示。
 6. 检索员创建时，插件核对提供商、模型和思考等级。``selectionVerified`` 只表示创建时核对通过，无法证明外部服务商如何处理后续请求。实际配置不符会报告 ``WORKER_SELECTION_MISMATCH`` 。未能核实创建结果会报告 ``WORKER_SELECTION_UNVERIFIED`` 。遇到这两种错误，请在 DSH 中核对模型授权、思考等级和插件版本。
+
+检索前自检
+-------------------
+
+说“自检六语社区搜索”或传入下面的参数。无需提供检索问题。若只想查看配置，使用 ``status`` 。若只想看分组，使用 ``plan`` 。这两项不启动浏览器。
+
+.. code-block:: json
+
+   {"action":"doctor"}
+
+* 自检会向 GitHub 请求本仓库最新正式版，包含插件名与版本，不发送检索问题、模型或浏览器信息。即使只允许手动更新，自检也会查询，但不会安装。``release.state=unknown`` 表示无法取得或验证最新版本，不影响其他检查。
+* 自检检查本会话可见的主工具注册和各组页面工具定义。``schemas.searchSource`` 和 ``pageSource`` 标明检查对象。检索员实际拿到的字段仍需在真实调用时核对。
+* 传入 ``selection`` 可核对已获授权的模型、等级和可用人数。未指定且没有自动分派配置时，``needs-selection`` 表示等待选择。提供 ``timeline`` 时会报告各组编号和遗漏的语言。自检仅检查映射，不修改或验证任务树中的记录。
+* 自检和实际检索都先检查 Browser Skill。确认后台未运行时才由 DSH 托管启动。并发请求共享一次启动。服务已运行但没有扩展连接时，插件会短暂等待，不重启共享服务。命令行独立测试没有宿主服务时，请先在原有环境中运行 ``bsk daemon start --foreground`` 。
+* 自检仅开关一个临时无痕会话，不访问讨论网站、不派检索员、不发送模型请求。``ready`` 表示本次预检通过，不保证目标站点可访问。``blocked`` 时查看 ``browser.reason`` 、 ``model.reason`` 、 ``schemas.valid`` 和 ``timeline.missing`` 。关闭失败时请核对刚创建的无痕窗口。
+
+若 ``browser.reason`` 为 ``BROWSER_SELECTION_REQUIRED`` ，请用 ``bsk browsers --json`` 对照目标配置中 Browser Skill 弹窗的实例编号，设置唯一的 ``browserId`` 。``BROWSER_PROTOCOL_MISMATCH`` 表示需要核对扩展和后台的协议。``BROWSER_STATUS_FAILED`` 表示不能可靠读取状态，请检查本机访问权限。``INCOGNITO_REQUIRED`` 时，在对应 Chrome 配置打开 ``chrome://extensions/`` ，选择 Browser Skill 的“详细信息”，开启“允许在无痕模式下运行”，确认无痕窗口未登录后再自检。
 
 成本与浏览方式
 -------------------
@@ -48,6 +65,8 @@
 
 排查问题时请记录检索回执中的 ``pluginVersion`` 和各组的 ``diagnostics`` 。``skillToolAllowed`` 表示检索员创建时插件是否允许调用技能工具读取 browser-skill，未到该阶段时省略。技能是否安装和成功读取还需核对实际调用。浏览过程中识别到的服务和连接故障码保留在 ``diagnostics.errors`` 中，后续站点暂停提示不会覆盖尚未恢复的连接故障。
 
+``diagnostics.browser.daemon`` 中的 ``started`` 表示本批请求启动了后台，``reused`` 表示复用已有服务。``totals`` 统计通过模型核对的检索员、已建立的无痕会话、访问或取证成功的语种、按网址去重的页面、完成交换的组数和实际收到关键词的组数。原文去重计数见 ``sourceCount`` 。``cleanup=browser`` 表示无法确认该组的无痕会话已关闭。插件保留已有证据，提示检查本次会话，避免仅因清理问题重复检索。
+
 检索中若浏览器回执显示会话、实例或无痕状态与启动时不符，受影响的组会停止并报告 ``BROWSER_ISOLATION_LOST`` 。其他组可继续检索。请检查 Browser Skill 的连接和实例选择，确认无痕环境安全后再补查。
 
 每组 ``diagnostics`` 显示首调字段名、是否空参、调用次数、空参次数和错误码计数。连续两次空参会暂停该组。缺失或空白的 ``lang`` 返回 ``MISSING_FIELD`` ，写错代码返回 ``INVALID_FIELD`` ，填入另一组负责的语言返回 ``UNASSIGNED_LANGUAGE`` 。请使用错误提示中列出的本组语言代码。
@@ -76,7 +95,7 @@
 工具与更新
 ---------------
 
-主工具 ``community_search`` 支持 ``search`` 、 ``retry`` 、 ``plan`` 、 ``sources`` 、 ``status`` 、 ``configure`` 、 ``configure_updates`` 和 ``check_update`` 。``search`` 和 ``plan`` 都需要 1 到 1000 个字符的公开问题 ``query`` 。省略 ``action`` 时执行 ``search`` 。以下示例只生成计划。
+主工具 ``community_search`` 支持 ``search`` 、 ``retry`` 、 ``plan`` 、 ``doctor`` 、 ``sources`` 、 ``status`` 、 ``configure`` 、 ``configure_updates`` 和 ``check_update`` 。``search`` 和 ``plan`` 都需要 1 到 1000 个字符的公开问题 ``query`` 。省略 ``action`` 时执行 ``search`` 。以下示例只生成计划。
 
 .. code-block:: json
 

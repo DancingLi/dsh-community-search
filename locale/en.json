@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Community search",
-    "description": "Ask to preview a community search plan or search six languages. Searches require Browser Skill incognito access. Keep incognito windows signed out. Choose a model, workers and reasoning effort, then verify the groups. Page text and optional screenshots go to the selected model and use its quota. Retry failed languages separately. Ask to configure community search to manage dispatch and updates."
+    "description": "Ask to diagnose community search. The check queries GitHub releases, starts Browser Skill if needed and tests an incognito session without workers. Allow incognito access and keep windows signed out. Preview a plan or search six languages. Confirm the model, worker count, effort and groups. Page text and optional screenshots go to that model and use its quota. Retry failed languages separately. Ask to configure community search to manage dispatch and updates."
   }
 }

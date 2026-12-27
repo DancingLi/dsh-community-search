@@ -62,6 +62,7 @@ const search=project(tools,root,'community_search',[
   'action','retryId','query','languages','sites','sitesByLanguage','selection','timeline','depth','mode','attended'
 ])
 assert.deepEqual(search.properties.languages.items.enum,languages)
+assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor'},''),[])
 assert.match(search.properties.languages.description,/\["zh"/)
 assert.deepEqual(search.properties.selection.required,['provider','model','reasoning_effort','workers'])
 assert.deepEqual(Object.keys(search.properties.timeline.properties.tasks.properties),languages)

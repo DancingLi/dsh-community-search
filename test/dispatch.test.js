@@ -24,7 +24,10 @@ function host(prefs=config) {
           if (ctx.denyIncognito) throw Object.assign(Error('无痕权限被拒绝'),{code:'INCOGNITO_REQUIRED'})
           return {session_id,browser_instance_id:'demo',agent_window_id:42}
         }
-        if (args[0]==='close') return {}
+        if (args[0]==='close') {
+          if (ctx.closeError) throw ctx.closeError
+          return {}
+        }
         if (args[0]==='open') return {session_id,url:args[1],tab_id:42,observation:{text:ctx.pageText?.(args[1]) ?? `Public article ${this.lang} with verifiable content`},...ctx.replyFields?.(args[1])}
         throw Error('Unexpected command')
       }
@@ -147,6 +150,137 @@ test('页面调用保留浏览器故障，暂停提示不覆盖原始诊断，�
   }
 })
 
+function doctorHost(t,prefs={dispatch:'ask',autoUpdate:false,workers:3}) {
+  const f=host(prefs)
+  t.after(f.cleanup)
+  f.releases=0
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    f.releases++
+    assert.equal(url,'https://api.github.com/repos/DancingLi/dsh-community-search/releases/latest')
+    assert.equal(opts.redirect,'error')
+    return {ok:true,json:async()=>({tag_name:'v1.1.9',draft:false,prerelease:false,html_url:'https://github.com/DancingLi/dsh-community-search/releases/tag/v1.1.9'})}
+  })
+  f.ctx.userQuestions.ask=()=>assert.fail('自检不能分派、询问或修改偏好')
+  f.ctx.pluginManager={updateBundle:()=>assert.fail('自检不会安装更新')}
+  f.doctor=async input=>JSON.parse(await f.tool.execute({action:'doctor',...input},{agent:f.root,signal:f.ctrl.signal}))
+  return f
+}
+
+const doctorSelection={...cheap,workers:3,reasoning_effort:'low'}
+
+test('doctor 无需问题，不访问网页或调用模型，缺少明确选择时等待用户',async t=>{
+  const f=doctorHost(t)
+  f.ctx.llm.resolveModelInfo=()=>assert.fail('不能假定用户模型')
+  await f.run({action:'plan'})
+  const status=await f.run({action:'status'})
+  assert.equal(f.browserCalls.length+f.releases,0)
+  const r=await f.doctor()
+  assert.equal(r.state,'needs-selection')
+  assert.equal(r.pluginVersion,status.updates.version)
+  assert.equal(r.release.latest,'1.1.9')
+  assert.equal(r.release.state,'available')
+  assert.equal(r.schemas.searchFields,11)
+  assert.equal(r.schemas.pageFields,14)
+  assert.equal(r.schemas.valid,true)
+  assert.equal(r.model.state,'needs-selection')
+  assert.equal(r.model.availableWorkers,3)
+  assert.equal(r.timeline.state,'not-provided')
+  assert.equal(r.browser.incognito,true)
+  assert.equal(r.browser.cleanup,'closed')
+  assert.equal(f.releases,1)
+  assert.equal(f.calls.length,0)
+  assert.deepEqual(f.browserCalls.map(a=>a[0]),['session','close'])
+  assert.ok(f.browserCalls[0].includes('--no-focus') && f.browserCalls[0].includes('--incognito'))
+  assert.deepEqual(f.browserCalls[1],['close','--session',f.browserCalls[0].at(-1)])
+})
+
+test('doctor 逐组检查任务号和显式模型，任务缺口单独报告，检索仍严格拒绝',async t=>{
+  const f=doctorHost(t)
+  const tasks={zh:'a',fr:'a',en:'b',ja:'b',de:'c',ko:'c'}
+  const input={selection:doctorSelection,timeline:{tree:'local',tasks}}
+  const r=await f.doctor(input)
+  assert.equal(r.state,'ready')
+  assert.equal(r.model.effectiveEffort,'low')
+  assert.deepEqual(r.groups,[['zh','fr'],['en','ja'],['de','ko']])
+  assert.deepEqual(r.timeline.groups,[['a'],['b'],['c']])
+  delete tasks.ja
+  const gap=await f.doctor(input)
+  assert.equal(gap.state,'blocked')
+  assert.deepEqual(gap.timeline.missing,['ja'])
+  await assert.rejects(f.run(input),/timeline.tasks.ja/)
+  assert.equal(f.calls.length,0)
+})
+
+test('doctor 分别报告容量、模型、思考等级与配置解析异常，保留浏览器检查',async t=>{
+  const f=doctorHost(t)
+  for(const [extra,reason] of [[{workers:4},'INSUFFICIENT_CAPACITY'],[{model:'private@example.org'},'MODEL_NOT_ALLOWED'],[{reasoning_effort:'private@example.org'},'EFFORT_UNSUPPORTED']]) {
+    const r=await f.doctor({selection:{...doctorSelection,...extra}})
+    assert.equal(r.model.reason,reason)
+    assert.equal(r.state,'blocked')
+    assert.equal(r.browser.incognito,true)
+    assert.doesNotMatch(JSON.stringify(r),/private/)
+  }
+  f.ctx.llm.resolveCallConfig=async()=>{throw Error('private host')}
+  const invalid=await f.doctor({selection:doctorSelection})
+  assert.equal(invalid.model.reason,'MODEL_PREFLIGHT_FAILED')
+  assert.doesNotMatch(JSON.stringify(invalid),/private/)
+  f.ctx.subagents.capacityOf=()=>({running:3,limit:3})
+  assert.equal((await f.doctor()).model.reason,'INSUFFICIENT_CAPACITY')
+  assert.equal(f.calls.length,0)
+})
+
+test('doctor 无痕拒绝不误清理，版本离线和服务异常不泄露主机信息',async t=>{
+  const f=doctorHost(t,config)
+  globalThis.fetch.mock.mockImplementation(async()=>{throw Error('private host')})
+  f.ctx.denyIncognito=true
+  const r=await f.doctor()
+  assert.equal(r.state,'blocked')
+  assert.equal(r.model.state,'ready')
+  assert.equal(r.release.state,'unknown')
+  assert.equal(r.browser.reason,'INCOGNITO_REQUIRED')
+  assert.match(r.browser.guidance,/无痕/)
+  assert.equal(r.browser.cleanup,'not-needed')
+  assert.deepEqual(f.browserCalls.map(a=>a[0]),['session'])
+  f.ctx.startError=Object.assign(Error('private device'),{code:'PRIVATE_SECRET'})
+  const bad=await f.doctor()
+  assert.equal(bad.browser.reason,'BROWSER_START_FAILED')
+  assert.doesNotMatch(JSON.stringify([r,bad]),/private|cs-[a-f0-9]|example.org/i)
+  assert.equal(f.calls.length,0)
+})
+
+test('doctor 对清理失败或主工具缺字段给出阻断状态，不伪报就绪',async t=>{
+  const f=doctorHost(t,config)
+  f.ctx.closeError=Error('private device')
+  const r=await f.doctor()
+  assert.equal(r.state,'blocked')
+  assert.equal(r.browser.reason,'BROWSER_CLEANUP_FAILED')
+  assert.equal(r.browser.cleanup,'failed')
+  f.ctx.closeError=null
+  f.ctx.tools.get=()=>({parameters:{type:'object',properties:{}}})
+  const bad=await f.doctor()
+  assert.equal(bad.state,'blocked')
+  assert.equal(bad.schemas.valid,false)
+  assert.equal(bad.schemas.searchFields,0)
+  assert.equal(f.calls.length,0)
+})
+
+test('检索回执按网址去重，统计模型、无痕、语言及有返回词的交换',async t=>{
+  const f=host({...config,workers:3})
+  t.after(f.cleanup)
+  f.ctx.research=async(group,act)=>{
+    await readPosts(group,args=>act(args.action==='cite'?{...args,lead:`term-${args.lang}`}:args))
+    await act({action:'exchange',lang:group[0]})
+  }
+  const report=await f.run()
+  assert.deepEqual(report.totals,{verifiedWorkers:3,incognitoWorkers:3,visitedLanguages:6,evidenceLanguages:6,uniquePages:6,exchanges:3,exchangesWithLeads:3})
+  assert.ok(report.workers.every(w=>w.diagnostics.returnedTerms===4))
+  f.ctx.startError=Object.assign(Error('private device'),{code:'PRIVATE_SECRET'})
+  const bad=await f.run()
+  assert.equal(bad.workers[0].reason,'BROWSER_START_FAILED')
+  assert.doesNotMatch(JSON.stringify(bad),/private/i)
+  assert.equal(bad.totals.verifiedWorkers+bad.totals.uniquePages+bad.totals.exchanges,0)
+})
+
 test('无痕不可用时在启动计费子代理前停止，报告明确区分浏览器权限',async t=>{
   const f=host()
   t.after(f.cleanup)
@@ -244,7 +378,7 @@ test('独立更新偏好卡与配置卡均把已保存的手动更新放在首�
   assert.equal((await f.run({action:'configure_updates'})).state,'skipped')
 })
 
-test('确认前标出长问题截断、深度和每语步数，重新设置时优先展示当前偏好',async t=>{
+test('确认前展示完整问题、深度和每语步数，重新设置时优先展示当前偏好',async t=>{
   const prefs={...config,dispatch:'ask'}
   const f=host(prefs)
   t.after(f.cleanup)
@@ -253,14 +387,72 @@ test('确认前标出长问题截断、深度和每语步数，重新设置时�
     prompts.push(...questions)
     return {answers:questions.map(q=>({id:q.id,selected:[q.id==='confirm'?'取消':q.options[0].label]}))}
   }
-  await f.run({query:'长问题'.repeat(60),depth:'quick'})
-  assert.match(prompts.find(q=>q.id==='confirm').question,/省略.*quick.*6/)
+  await f.run({query:'长问题'.repeat(60)+'末尾文字',depth:'quick'})
+  assert.match(prompts.find(q=>q.id==='confirm').question,/末尾文字.*quick.*6/s)
   prefs.dispatch='auto'
   f.ctx.fiber={entry:{}}
   f.ctx.configEditor={edit:()=>assert.fail('已取消')}
   await f.run({action:'configure'})
   assert.equal(prompts.find(q=>q.id==='updates').options[0].label,'仅手动更新')
   assert.equal(prompts.find(q=>q.id==='dispatch').options[0].label,'按上述配置自动分派')
+})
+
+test('显式分派和补查都核对传输、接管和本轮附加域名，自检说明披露联网',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.llm.resolveModelInfo=async()=>({inputModalities:['image'],reasoning:{efforts:[{id:'low'}]}})
+  f.ctx.attachments={saveImage(){}}
+  const questions=[]
+  f.ctx.userQuestions.ask=async input=>{
+    const q=input.questions[0]
+    questions.push(q.question)
+    return {answers:[{id:'confirm',selected:[q.options[0].label]}]}
+  }
+  f.ctx.denyIncognito=true
+  const result=await f.run({selection:doctorSelection,sites:['shared.example.org'],sitesByLanguage:{fr:['french.example.org']},attended:true})
+  await f.tool.execute({action:'retry',retryId:result.retry.id},{agent:f.root,signal:f.ctrl.signal})
+  assert.equal(questions.length,2)
+  for(const q of questions) {
+    assert.match(q,/网页文字.*截图.*发送.*模型/)
+    assert.match(q,/人工接管.*开启/)
+    assert.match(q,/shared.example.org/)
+    assert.match(q,/fr.*french.example.org/)
+  }
+  assert.match(f.tool.description,/doctor.*GitHub.*incognito/)
+  assert.match(f.tool.parameters.properties.action.description,/GitHub/)
+})
+
+test('无痕关闭失败保留原文、提示检查本次会话且不重复采集',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.research=readPosts
+  f.ctx.closeError=Error('private account')
+  const r=await f.run()
+  assert.equal(r.sourceCount,6)
+  assert.equal(r.state,'partial')
+  assert.equal(r.retry,undefined)
+  assert.ok(r.workers.every(w=>w.state==='partial' && w.cleanup==='browser' && w.reason==='BROWSER_CLEANUP_FAILED'))
+  assert.match(r.guidance,/本次.*无痕会话/)
+  assert.doesNotMatch(JSON.stringify(r),/private account/)
+})
+
+test('自检取消必须等候独立会话释放，期间不漏出清理或启动的原始错误',async t=>{
+  const f=doctorHost(t)
+  const closing=Promise.withResolvers(),release=Promise.withResolvers()
+  globalThis.fetch.mock.mockImplementation(async(_,opts)=>{
+    await new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(opts.signal.reason),{once:true}))
+  })
+  t.mock.method(Browser.prototype,'close',async function(){closing.resolve();await release.promise})
+  let ended=false
+  const call=f.doctor().finally(()=>{ended=true})
+  const rejected=assert.rejects(call,{name:'AbortError'})
+  await closing.promise
+  f.ctrl.abort()
+  await new Promise(resolve=>setImmediate(resolve))
+  const early=ended
+  release.resolve()
+  await rejected
+  assert.equal(early,false)
 })
 
 test('连续空参只暂停该组，保留其他四篇原文并区分未访问语种',async t=>{

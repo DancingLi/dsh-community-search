@@ -49,7 +49,7 @@ async function configure(ctx,exec,config,updatesOnly) {
 }
 
 export function apply(ctx, config = {}) {
-  const state={active:new Map(),locks:new Map(),stops:new Set(),retries:new WeakMap(),inUse:0}
+  const state={active:new Map(),locks:new Map(),stops:new Set(),searches:new WeakMap(),inUse:0}
   watch(ctx,config,state)
   ctx.effect(()=>ctx.tools.guard(exec=>{
     const task=state.active.get(exec.agent?.id)
@@ -81,12 +81,12 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(()=>ctx.tools.register({
     name:'community_search',
-    description:'六语社区搜索。action=doctor checks GitHub releases, models and a temporary Browser Skill session without workers. Default incognito. With user permission set browserMode=standard for a dedicated normal window. Preview with action=plan and query. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
+    description:'八语社区搜索（含西班牙语 es、俄语 ru）。Use search once per new question. The plugin handles initial selection. For further dispatch on that search use continue with the latest searchId or retry with retryId for gaps. Reuse the original selection without asking again. action=doctor checks GitHub releases, models and a temporary Browser Skill session without workers. Default incognito. With user permission set browserMode=standard for a dedicated normal window. Preview with action=plan and query. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
     parameters:searchParameters,
     output:textOutput,
     async execute(args,exec) {
       validateSearch(args)
-      const {action='search',retryId,...input}=args
+      const {action='search',...input}=args
       if (action!=='doctor') state.onForeground?.()
       switch (action) {
         case 'sources':return JSON.stringify(catalog)
@@ -96,13 +96,14 @@ export function apply(ctx, config = {}) {
         case 'doctor':
         case 'configure_updates':
         case 'configure':
+        case 'continue':
         case 'retry':
         case 'search': {
           if (state.updating) throw Error('插件正在升级，请在升级完成后使用')
           state.inUse++
           try {
             if (action==='doctor') return JSON.stringify(await doctor(ctx,state,config,input,exec))
-            if (action==='search' || action==='retry') return JSON.stringify(await dispatch(ctx,state,config,input,exec,retryId))
+            if (['search','retry','continue'].includes(action)) return JSON.stringify(await dispatch(ctx,state,config,input,exec))
             return JSON.stringify(await configure(ctx,exec,config,action==='configure_updates'))
           }
           finally { state.inUse-- }

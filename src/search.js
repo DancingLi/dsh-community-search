@@ -7,8 +7,12 @@ export const catalog = {
   de: ['computerbase.de', 'hardwareluxx.de', 'heise.de', 'golem.de', 'gutefrage.net', 'motor-talk.de', 'mikrocontroller.net', 'mydealz.de'],
   fr: ['jeuxvideo.com', 'forum.hardware.fr', 'dealabs.com', 'commentcamarche.net', 'clubic.com', 'frandroid.com', 'forum.canardpc.com', 'forum-auto.caradisiac.com'],
   ja: ['kakaku.com', 'chiebukuro.yahoo.co.jp', '5ch.net', 'minkara.carview.co.jp', 'qiita.com', 'zenn.dev', 'note.com', 'nicovideo.jp'],
-  ko: ['cafe.naver.com', 'blog.naver.com', 'dcinside.com', 'ruliweb.com', 'quasarzone.com', 'clien.net', 'ppomppu.co.kr', 'fmkorea.com']
+  ko: ['cafe.naver.com', 'blog.naver.com', 'dcinside.com', 'ruliweb.com', 'quasarzone.com', 'clien.net', 'ppomppu.co.kr', 'fmkorea.com'],
+  es: ['forosdelweb.com', 'es.stackoverflow.com', 'forocoches.com', 'elotrolado.net', 'htcmania.com', 'meneame.net', 'forosdeelectronica.com', 'comunidad.movistar.es'],
+  ru: ['linux.org.ru', 'habr.com', 'ru.stackoverflow.com', '4pda.to', 'forum.ixbt.com', 'pikabu.ru', 'forum.ubuntu.ru', 'cyberforum.ru']
 }
+
+export const maxWorkers = Object.keys(catalog).length
 
 export function domain(value) {
   const host = String(value).toLowerCase()
@@ -18,14 +22,15 @@ export function domain(value) {
 
 const email = /@[\p{L}\d._-]{1,190}\.[\p{L}]{2,63}/u
 const accountMarkers = /\b(?:google[ -]?(?:account|konto)|compte google|switch accounts?|manage your account|signed in as|sign out|log out|account menu|profile menu)\b|(?:帐号|账号|帳戶|账户|アカウント|계정)\s*:|Google\s*(?:账号|帐号|账户|帳戶|アカウント|계정)|切换[帐账]号|退出登录|我的账户|个人中心|ログアウト|로그아웃|se déconnecter|abmelden/iu
-const accountLabel = /\b(?:my account|mon compte|mein konto|your profile)\b/i
-const accountControl = /(?:^|\b(?:button|link|menuitem|img|image)\s+)[\s"']*(?:my account|mon compte|mein konto|your profile)\b/im
+const accountLabel = /(?<!\p{L})(?:my account|mon compte|mein konto|your profile|mi cuenta|mi perfil|мой аккаунт|мой профиль|личный кабинет)(?!\p{L})/iu
+const accountControl = new RegExp(`(?:^|\\b(?:button|link|menuitem|img|image)\\s+)[\\s"']*${accountLabel.source}`,'imu')
+const sessionMarker = /cerrar sesión|cambiar de cuenta|cuenta de google|sesión iniciada como|выйти из (?:аккаунта|профиля|системы)|сменить аккаунт|аккаунт google|вы вошли как|(?:button|link|menuitem)\s+["']?выйти(?!\p{L})/iu
 
 export function hasAccountInfo(text) {
   const value=String(text).normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g,'')
     .replace(/%(?:25)*([0-7][\da-f])/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)))
     .replace(/&#(?:0*64|x0*40);|&commat;/gi,'@').replace(/&#(?:0*46|x0*2e);|&period;/gi,'.')
-  return email.test(value) || accountMarkers.test(value) || accountControl.test(value)
+  return email.test(value) || accountMarkers.test(value) || accountControl.test(value) || sessionMarker.test(value)
 }
 
 export function cleanLink(input) {
@@ -50,14 +55,14 @@ export function plan({ query, languages, sites = [], sitesByLanguage = {}, worke
   if (typeof query !== 'string' || !query.trim() || query.length > 1000) throw Error('搜索问题需要 1 到 1000 字符')
   if (!['quick','deep'].includes(depth) || !['semantic','visual','hybrid'].includes(mode)) throw Error('无效的搜索模式')
   languages ??= Object.keys(catalog)
-  if (!Array.isArray(languages) || !languages.length || languages.some(l => !Object.hasOwn(catalog,l))) throw Error('语言仅支持 zh en de fr ja ko')
+  if (!Array.isArray(languages) || !languages.length || languages.some(l => !Object.hasOwn(catalog,l))) throw Error(`语言仅支持 ${Object.keys(catalog).join(' ')}`)
   if (!sitesByLanguage || typeof sitesByLanguage!=='object' || Array.isArray(sitesByLanguage) || Object.keys(sitesByLanguage).some(l=>!Object.hasOwn(catalog,l))) throw Error('请按语言代码设置补充站点')
   const ids = [...new Set(languages)]
   const extra = domains(sites)
   const local = Object.fromEntries(Object.entries(sitesByLanguage).map(([l,list])=>[l,domains(list)]))
   const sources = Object.fromEntries(ids.map(l => [l,[...new Set([...(local[l] ?? []),...extra,...catalog[l]])]]))
   workers ??= depth === 'quick' ? 1 : 2
-  if (!Number.isInteger(workers) || workers < 1 || workers > 6) throw Error('子代理数应为 1 到 6')
+  if (!Number.isInteger(workers) || workers < 1 || workers > maxWorkers) throw Error(`子代理数应为 1 到 ${maxWorkers}`)
   const groups = Array.from({ length: Math.min(workers,ids.length) }, () => [])
   ids.forEach((l,i) => groups[i % groups.length].push(l))
   const quick = depth === 'quick'
@@ -109,7 +114,7 @@ export class Ledger {
     const url=new URL(row.current)
     if ((url.pathname==='/' && !/[?&](?:p|id|tid|post|thread)=/i.test(url.search)) ||
         /(?:^|\.)(?:google\.com|bing\.com|duckduckgo\.com)$/.test(url.hostname) ||
-        /\/(?:search|search_results|results)(?:[/.]|$)/i.test(url.pathname) || url.searchParams.has('q')) throw Error('请打开原文，首页和搜索结果不能作为证据')
+        /\/(?:search|search_results|results|buscar|b[uú]squeda|resultados|поиск|poisk)(?:[/.]|$)/iu.test(decodeURIComponent(url.pathname)) || url.searchParams.has('q')) throw Error('请打开原文，首页和搜索结果不能作为证据')
     if (!['original','retelling'].includes(relation) || (originalUrl && relation!=='retelling')) throw Error('只有转述可以附上指向原文的链接')
     if (row.notes.length >= this.plan.limits.notes) throw Error('该语言的证据条数已达上限')
     row.notes.push({ lang, url:row.current, note:note.trim().slice(0,480), stance, lead:lead.trim().slice(0,96), location:location.trim().slice(0,100),

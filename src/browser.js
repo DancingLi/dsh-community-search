@@ -14,17 +14,23 @@ import { readyBrowser } from './daemon.js'
 export { readyBrowser }
 
 const run = promisify(execFile)
-const searchBox = /\bsearchbox\b|(?:textbox|combobox).*?(?:search|搜|查找|検索|검색|찾기|such|recherch|chercher)/i
+const searchBox = /\bsearchbox\b|(?:textbox|combobox).*?(?:search|搜|查找|検索|검색|찾기|such|recherch|chercher|buscar|b[uú]squeda|поиск|искать|найти)/iu
+const unsafeAction = /iniciar sesión|cerrar sesión|registrar|contraseña|suscri[bp]|seguir|comprar|pagar|publicar|enviar mensaje|eliminar|denunciar|me gusta|войти|выйти|регистраци|пароль|подписа|отписа|купить|оплатить|опубликовать|(?:отправить|написать) сообщение|удалить|пожаловаться|нравится/iu
+const readingControl = /^(?:(?:mostrar|ver|cargar) (?:m[aá]s|todas?|\d+ |respuestas|comentarios)|siguiente|m[aá]s|respuestas|comentarios|buscar|показать (?:ещ[её]|все|ответ|комментар|\d+)|загрузить ещ[её]|развернуть|следующая|далее|ответы|комментарии|поиск|искать|найти)(?!\p{L})/iu
 const dangerous = /(?:password|passwort|passcode|log[ -]?(?:out|in)|sign[ -]?(?:out|in|up)|register|subscribe|follow|unfollow|purchase|delete|checkout|report this|new discussion|unsubscribe|send message|点赞|关注|收藏|支付|购买|登录|注销|发布|举报|发帖|私信|删除|フォロー|신고|구독|anmelden|abmelden|connexion|déconnexion)/i
 const controls = /(?:show|load|see|view) (?:\d+ )?(?:more|all|repl|comments)|^(?:more|next|replies|comments|newest|latest|recent|relevance|sort by|search|play|transcript|subtitles|captions|weiter|mehr|suivant|plus|suche|検索|검색|次へ|다음|下一页|更多|最新|搜索)\b|展开|查看更多|更多回复|显示回复|コメント|もっと見る|더보기|답글|afficher (?:les|plus)|mehr anzeigen/i
 const challenge = /captcha|verify (?:that )?you are (?:a )?human|verify you.re human|security check|just a moment\.\.\.|人机验证|安全验证|请完成验证|滑块验证|確認のため|ロボットでは|자동입력 방지|sicherheitsüberprüfung|vérification de sécurité/i
 const risk = /too many requests|account (?:suspended|locked|restricted)|unusual traffic|access denied|请求过于频繁|访问频繁|账号异常|账号已被限制|操作频繁|访问受限|zugriff verweigert|accès refusé|アクセス制限|접근 제한/i
 const login = /\/(?:login|signin|sign-in|accounts\/login)(?:[/?#]|$)|sign in to (?:continue|see|view)|登录后(?:继续|查看|搜索)|请先登录|ログインしてください|로그인이 필요|bitte anmelden|connectez-vous pour/i
 const loadMessage = /(?:页面|网页|内容)加载失败|无法加载此页面|something went wrong while trying to load the full version|(?:page|content) failed to load|failed to load (?:this |the )?page|this site can[’']t be reached|beim laden der vollständigen version|diese seite konnte nicht geladen werden|une erreur est survenue lors du chargement de la version complète|impossible de charger (?:cette|la) page|ページの読み込みに失敗|ページを読み込めません|페이지를 불러오지 못했|페이지를 로드할 수 없|\b(?:404 not found|502 bad gateway|503 service unavailable)\b/i
-const placeholder = /^(?:loading|chargement|wird geladen|加载中|読み込み中|로딩 중|something went wrong|page not found)[.!…\s]*$/i
-const errorText = text=>loadMessage.test(text.replace(/\s+/g,' ')) || placeholder.test(text.trim())
+const localizedLoadError = /no (?:se pudo|se puede|hemos podido) cargar (?:esta |la )?(?:página|contenido)|error al cargar (?:la versión completa|la página)|página no encontrada|не удалось загрузить (?:страницу|сайт|содержимое)|ошибка (?:при )?загрузки страницы|страница не найдена/iu
+const placeholder = /^(?:loading|chargement|wird geladen|加载中|読み込み中|로딩 중|something went wrong|page not found|cargando|загрузка|загружается)[.!…\s]*$/iu
+function errorText(text) {
+  const normalized=text.replace(/\s+/g,' ').trim()
+  return loadMessage.test(normalized) || localizedLoadError.test(normalized) || placeholder.test(normalized)
+}
 const deniedPath = /(?:^|\/)(?:logout|signout|sign-out|delete|remove|edit|share|follow|new|post\/create|subscribe|messages|notifications|settings|admin|checkout|payment|cart|oauth|account|compose|upload|download)(?:[/?#.]|$)|[?&](?:action|do|act)=(?:del|send|follow|buy|logout|like)/i
-const privatePath = /(?:^|\/)(?:inbox|mail|dm|direct|chats?|private|billing|password|security|preferences|orders|wallet|redirect|out|go|invite)(?:[/?#.]|$)|[?&](?:redirect(?:_uri)?|url|target|next|return_to|returnurl)=/i
+const privatePath = /(?:^|\/)(?:inbox|mail|dm|direct|chats?|private|billing|password|security|preferences|orders|wallet|redirect|out|go|invite|mensajes|mi-cuenta|ajustes|notificaciones|cerrar-sesion|contraseña|сообщения|настройки|уведомления|выйти|пароль)(?:[/?#.]|$)|[?&](?:redirect(?:_uri)?|url|target|next|return_to|returnurl)=/iu
 const privateHosts = /(?:^|\.)(?:mail|webmail|accounts?|intranet|localhost|internal|localdomain|corp|router|local|lan)(?:\.|$)/i
 const privateNetworks = new BlockList()
 for (const [ip,prefix] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.168.0.0',16],['224.0.0.0',3],['::',96],['fc00::',7],['fe80::',10],['ff00::',8]]) privateNetworks.addSubnet(ip,prefix,ip.includes(':')?'ipv6':'ipv4')
@@ -97,7 +103,7 @@ function controlLabel(snap,ref) {
 
 function contentLabel(snap,ref) {
   const label=controlLabel(snap,ref)
-  if (!label || !/^(?:image|img|figure|video|canvas|heading)\s+\S/i.test(label) || dangerous.test(label) || /profile|account|avatar|userpic|portrait|头像|用户|個人|アイコン|프로필|계정|profil|compte|konto/i.test(label)) throw Error('截图只支持可核对的内容图片、视频、画布或标题 ref')
+  if (!label || !/^(?:image|img|figure|video|canvas|heading)\s+\S/i.test(label) || dangerous.test(label) || unsafeAction.test(label) || /profile|account|avatar|userpic|portrait|头像|用户|個人|アイコン|프로필|계정|profil|compte|konto|perfil|cuenta|usuario|профиль|аккаунт|аватар/iu.test(label)) throw Error('截图只支持可核对的内容图片、视频、画布或标题 ref')
   return label
 }
 
@@ -219,10 +225,10 @@ export class Browser {
       if (siteKey(url.hostname) !== this.site) reason = 'redirect'
       else this.current = url.href
     } catch { reason = 'redirect' }
-    if (risk.test(sample)) reason = 'restricted'
+    if (risk.test(sample) || /acceso denegado|demasiadas solicitudes|cuenta (?:bloqueada|suspendida)|доступ (?:запрещ[ёе]н|ограничен|закрыт)|слишком много запросов|аккаунт заблокирован/iu.test(sample)) reason = 'restricted'
     if (!reason && hasAccountInfo(sample)) reason = 'account'
-    if (!reason && challenge.test(sample)) reason = 'verification'
-    if (!reason && (login.test(`${snap.url}\n${sample}`) || /(?:textbox|input) [^\n]*(?:type="password"|one-time-code|登录密码|验证码)/i.test(text))) reason = 'login'
+    if (!reason && (challenge.test(sample) || /(?:verifica|confirma) que (?:eres humano|no eres un robot)|проверка безопасности|(?:подтвердите|докажите),? что вы не робот|я не робот/iu.test(sample))) reason = 'verification'
+    if (!reason && (login.test(`${snap.url}\n${sample}`) || /inicia(?:r)? sesión para (?:continuar|ver|leer)|debes iniciar sesión|(?:войдите|авторизуйтесь),? чтобы|необходимо (?:войти|авторизоваться)|требуется авторизация/iu.test(sample) || /(?:textbox|input) [^\n]*(?:type="password"|one-time-code|登录密码|验证码|contraseña|пароль)/iu.test(text))) reason = 'login'
     const row = this.ledger.rows[this.lang]
     if (!reason && (!text.trim() || (text.length<1500 && (errorText(text) || errorText(snap.title || ''))))) reason='load-error'
     this.reason = reason
@@ -473,7 +479,7 @@ export class Browser {
       } finally { await rm(dir,{recursive:true,force:true}) }
     }
     const label = controlLabel(this.snapshot,ref)
-    if (!label || dangerous.test(label)) throw Error('控件不可见或不属于只读操作')
+    if (!label || dangerous.test(label) || unsafeAction.test(label)) throw Error('控件不可见或不属于只读操作')
     if (action === 'search' && searchBox.test(label)) {
       const value = textArg(text)
       return this.interact([['fill','--ref',ref,...(value.startsWith('-') ? [`--value=${value}`] : ['--value',value])],['press','Enter',ref]])
@@ -488,7 +494,8 @@ export class Browser {
           return this.interact([['click',ref]])
         }
       }
-      if (/^(button|link|tab) /.test(label) && controls.test(label.replace(/^\w+ "?/,''))) return this.interact([['click',ref]])
+      const title=label.replace(/^\w+ "?/,'')
+      if (/^(button|link|tab) /.test(label) && (controls.test(title) || readingControl.test(title))) return this.interact([['click',ref]])
     }
     throw Error('仅支持站内搜索、阅读链接和展开内容')
   }

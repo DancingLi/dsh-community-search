@@ -1,7 +1,7 @@
 {
   "name": "dsh-community-search",
-  "version": "1.1.0",
-  "description": "Six-language community research using DSH subagents and Browser Skill",
+  "version": "1.2.0",
+  "description": "Eight-language community research with one model selection per search using DSH subagents and Browser Skill",
   "private": true,
   "type": "module",
   "author": "DancingLi",

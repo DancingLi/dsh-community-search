@@ -19,7 +19,7 @@ if (DSH_INSTALL_DIR.includes('app.asar') && !process.versions.electron) {
 const host=createRequire(join(DSH_INSTALL_DIR,'package.json'))
 const {NativeToolRegistry,ToolStep}=host('@deepseek-ai/dsh-tools/pipeline')
 const {projectToolSchema,assertObjectJsonSchema,validateJsonSchemaValue}=host('@deepseek-ai/dsh-tools')
-const languages=['zh','en','de','fr','ja','ko']
+const languages=['zh','en','de','fr','ja','ko','es','ru']
 const tools=new NativeToolRegistry()
 const route={provider:'fixture',model:'offline'}
 const root={id:'root'}
@@ -43,7 +43,7 @@ const ctx={
   subagentModelSelection:{allowedRoutes:()=>[route]},
   llm:{resolveModelInfo:async()=>({}),resolveCallConfig:async spec=>spec},
   subagents:{
-    rootOf:()=>root,capacityOf:()=>({running:0,limit:6}),resolveMaxDepth:()=>1,
+    rootOf:()=>root,capacityOf:()=>({running:0,limit:8}),resolveMaxDepth:()=>1,
     getProvider:()=>({continuable:true,capabilities:{agentOptions:true}}),
     async startActivation({childId,agentOptions}) {
       const registry=new NativeToolRegistry()
@@ -57,11 +57,13 @@ const ctx={
     }
   }
 }
-apply(ctx,{...route,autoUpdate:false,workers:6,effort:'default',dispatch:'auto'})
+apply(ctx,{...route,autoUpdate:false,workers:8,effort:'default',dispatch:'auto'})
 const search=project(tools,root,'community_search',[
-  'action','retryId','query','languages','sites','sitesByLanguage','selection','timeline','depth','mode','attended','browserMode'
+  'action','retryId','searchId','query','languages','sites','sitesByLanguage','selection','timeline','depth','mode','attended','browserMode'
 ])
 assert.deepEqual(search.properties.languages.items.enum,languages)
+assert.deepEqual(search.properties.selection.properties.workers.enum,[1,2,3,4,5,6,7,8])
+assert.deepEqual(validateJsonSchemaValue(search,{action:'continue',searchId:'id',languages:['es','ru']},''),[])
 assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor'},''),[])
 assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor',browserMode:'standard'},''),[])
 assert.match(search.properties.languages.description,/\["zh"/)
@@ -70,7 +72,7 @@ assert.deepEqual(Object.keys(search.properties.timeline.properties.tasks.propert
 const input={query:'offline',languages}
 assert.deepEqual(validateJsonSchemaValue(search,input,''),[])
 const result=JSON.parse(await tools.get('community_search',root).execute(input,{agent:root,signal:AbortSignal.timeout(10000)}))
-assert.equal(pages.length,6,JSON.stringify(result.workers))
+assert.equal(pages.length,8,JSON.stringify(result.workers))
 assert.deepEqual(pages.flatMap(p=>p.properties.lang.enum).sort(),[...languages].sort())
 for(const schema of pages) {
   assert.deepEqual(schema.required,['action','lang'])
@@ -81,4 +83,4 @@ for(const schema of pages) {
   assert.ok(validateJsonSchemaValue(schema,{...args,lang:' '},'').length)
   assert.ok(validateJsonSchemaValue(schema,{...args,lang:lang==='zh'?'en':'zh'},'').length)
 }
-console.log('DSH native contract OK: community_search 12 fields, community_page 14 fields × 6 languages')
+console.log('DSH native contract OK: community_search 13 fields, community_page 14 fields × 8 languages')

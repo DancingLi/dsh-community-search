@@ -2,7 +2,7 @@ import { Browser, bridge } from './browser.js'
 import { browserHint } from './daemon.js'
 import { capacity, preflight, routes } from './dispatch.js'
 import { pageParameters, searchParameters } from './parameters.js'
-import { Ledger, plan } from './search.js'
+import { Ledger, maxWorkers, plan } from './search.js'
 import { releaseInfo } from './update.js'
 
 function schemas(ctx,agent,groups) {
@@ -12,7 +12,9 @@ function schemas(ctx,agent,groups) {
   const fields=s=>Object.keys(s?.properties ?? {}).length
   const shape=(s,keys)=>s?.type==='object' && s.additionalProperties===false && keys.every(k=>s.properties?.[k]?.type)
   const searchFields=fields(search),pageFields=fields(pages[0])
-  const valid=searchFields===12 && shape(search,Object.keys(searchParameters.properties)) && search.properties.action.enum?.includes('doctor') &&
+  const valid=searchFields===fields(searchParameters) && shape(search,Object.keys(searchParameters.properties)) &&
+    ['doctor','retry','continue'].every(action=>search.properties.action.enum?.includes(action)) &&
+    search.properties.languages.items?.enum?.join(',')===searchParameters.properties.languages.items.enum.join(',') &&
     pages.every((page,i)=>fields(page)===14 && shape(page,['action','lang','url','note','quote','lead']) &&
       page.required?.includes('action') && page.required.includes('lang') && page.properties.lang.enum?.join(',')===groups[i].join(','))
   return {valid:!!valid,searchFields,pageFields,searchSource:registered?'registration':'definition',pageSource:'definition'}
@@ -38,7 +40,7 @@ async function inspectModel(ctx,agent,signal,config,args,p) {
     const effort=selected?.reasoning_effort ?? config.effort
     const route=allowed.find(x=>x.provider===provider && x.model===model)
     if (!route) return blocked('MODEL_NOT_ALLOWED')
-    if (!effort || (!selected && (!Number.isInteger(config.workers) || config.workers<1 || config.workers>6))) return blocked('MODEL_CONFIG_INCOMPLETE')
+    if (!effort || (!selected && (!Number.isInteger(config.workers) || config.workers<1 || config.workers>maxWorkers))) return blocked('MODEL_CONFIG_INCOMPLETE')
     if (selected && selected.workers!==p.groups.length) return blocked('INVALID_WORKER_COUNT')
     if (p.groups.length>result.availableWorkers) return blocked('INSUFFICIENT_CAPACITY')
     const checked=await preflight(ctx,agent,{route,effort},signal)
@@ -71,7 +73,7 @@ async function inspectBrowser(ctx,config,signal,p,browserMode='incognito') {
 
 export async function doctor(ctx,state,config,args,exec) {
   const count=args.selection?.workers ?? config.workers ?? 2
-  const workers=args.depth==='quick'?1:Number.isInteger(count) && count>=1 && count<=6?count:2
+  const workers=args.depth==='quick'?1:Number.isInteger(count) && count>=1 && count<=maxWorkers?count:2
   const p=plan({...args,query:'环境自检',workers})
   const schema=schemas(ctx,exec.agent,p.groups)
   const timeline=assignments(args.timeline,p.groups)

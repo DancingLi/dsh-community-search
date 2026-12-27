@@ -3,7 +3,7 @@ import test from 'node:test'
 import { pageParameters, searchParameters, validatePage, validateSearch } from '../src/parameters.js'
 import { plan } from '../src/search.js'
 
-const languages=['zh','en','de','fr','ja','ko']
+const languages=['zh','en','de','fr','ja','ko','es','ru']
 const page=pageParameters(['de','ko'])
 const check=args=>validatePage(args,page)
 const selection={provider:'fixture',model:'offline',reasoning_effort:'default',workers:1}
@@ -69,6 +69,13 @@ test('主工具按 plan 的查询边界检查，问题原文只作数据',()=>{
   validateSearch({action:'retry',retryId:'id'})
 })
 
+test('继续检索只能带编号与可选语言，不能与补查或新搜索混用',()=>{
+  validateSearch({action:'continue',searchId:'id'})
+  validateSearch({action:'continue',searchId:'id',languages:['es','ru']})
+  for(const extra of [{query},{retryId:'id'},{selection},{sites:[]},{attended:false},{browserMode:'standard'},{languages:[]}]) assert.throws(()=>validateSearch({action:'continue',searchId:'id',...extra}))
+  for(const args of [{action:'continue'},{action:'continue',searchId:' '},{action:'retry',retryId:'id',searchId:'x'},{action:'plan',query,searchId:'id'},{query,searchId:'id'}])assert.throws(()=>validateSearch(args))
+})
+
 test('嵌套字段错误准确定位结构路径，不回显未知键或值',()=>{
   const timeline={tree:'tree-1',tasks:{de:'task-1',ko:'task-2'}}
   const input={query,languages:['de','ko'],timeline,selection}
@@ -79,7 +86,7 @@ test('嵌套字段错误准确定位结构路径，不回显未知键或值',()=
     [{timeline:{...timeline,tasks:{de:'task'}}},'MISSING_FIELD',/timeline\.tasks\.ko/],
     [{timeline:{...timeline,tasks:{de:'secret\nxyzzy',ko:'a'}}},'INVALID_FIELD',/timeline\.tasks\.de/],
     [{timeline:{...timeline,tasks:{...timeline.tasks,language:'secret'}}},'UNKNOWN_FIELD',/timeline\.tasks.*zh.*ko/],
-    [{selection:{...selection,workers:0}},'INVALID_FIELD',/selection\.workers.*1.*6/],
+    [{selection:{...selection,workers:0}},'INVALID_FIELD',/selection\.workers.*1.*8/],
     [{selection:{...selection,model:' '}},'MISSING_FIELD',/selection\.model/],
     [{selection:{...selection,model:3}},'INVALID_FIELD',/selection\.model/],
     [{selection:{...selection,'secret@example.org':'xyzzy'}},'UNKNOWN_FIELD',/selection.*provider.*model/],
@@ -87,17 +94,17 @@ test('嵌套字段错误准确定位结构路径，不回显未知键或值',()=
   ]) rejects(()=>validateSearch({...input,...args}),code,path)
 })
 
-test('未指定语言的 Timeline 需要六语任务，任务边界和结构可独立修正',()=>{
+test('未指定语言的 Timeline 需要八语任务，任务边界和结构可独立修正',()=>{
   const tasks=Object.fromEntries(languages.map(lang=>[lang,'x'.repeat(80)]))
   const timeline={tree:'tree-1',tasks}
   validateSearch({query,timeline})
-  rejects(()=>validateSearch({query,timeline:{...timeline,tasks:{zh:'task'}}}),'MISSING_FIELD',/timeline\.tasks\.en.*timeline\.tasks\.ko/)
+  rejects(()=>validateSearch({query,timeline:{...timeline,tasks:{zh:'task'}}}),'MISSING_FIELD',/timeline\.tasks\.en.*timeline\.tasks\.ko.*timeline\.tasks\.es.*timeline\.tasks\.ru/)
   rejects(()=>validateSearch({query,timeline:{...timeline,tasks:{...tasks,ko:'x'.repeat(81)}}}),'INVALID_FIELD',/timeline\.tasks\.ko.*80/)
   rejects(()=>validateSearch({query,timeline:{...timeline,tasks:[]}}),'INVALID_FIELD',/timeline\.tasks.*object/)
   rejects(()=>validateSearch({query,selection:{}}),'MISSING_FIELD',/selection\.provider.*selection\.workers/)
 })
 
-test('六语页面工具保留必填语言和动作，拒绝常见别名的静默转换',()=>{
+test('八语页面工具保留必填语言和动作，拒绝常见别名的静默转换',()=>{
   for (const lang of languages) {
     const schema=pageParameters([lang])
     assert.deepEqual(schema.required,['action','lang'])

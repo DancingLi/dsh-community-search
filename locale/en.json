@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Community search",
-    "description": "Ask to diagnose community search. The check queries GitHub releases, starts Browser Skill if needed and tests a session without workers. Incognito is the default. You can request a dedicated standard window that shares your login state. Preview a plan or search six languages. Confirm the model, worker count, effort and groups. Page text and optional screenshots go to that model and use its quota. Retry failed languages separately. Ask to configure community search to manage dispatch and updates."
+    "title": "Eight-language community search",
+    "description": "Search Chinese, English, German, French, Japanese, Korean, Spanish and Russian communities. Choose workers, model and effort once per search. Retries and follow-ups reuse that choice. Page text and optional screenshots go to that model and use its quota each round. Incognito is the default. A dedicated standard window shares login state. Diagnostics check GitHub releases and a Browser Skill session without workers. Ask to configure community search to manage dispatch and updates."
   }
 }

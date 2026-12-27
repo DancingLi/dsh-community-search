@@ -4,28 +4,52 @@ import { existsSync } from 'node:fs'
 
 const mod = new URL('../src/search.js', import.meta.url)
 const api = existsSync(mod) ? await import(mod) : {}
-const langs = ['zh', 'en', 'de', 'fr', 'ja', 'ko']
+const langs = ['zh', 'en', 'de', 'fr', 'ja', 'ko', 'es', 'ru']
 const plan = args => {
   assert.equal(typeof api.plan, 'function', '缺少多语言计划生成器')
   return api.plan({ query: '耳机充电后断连', ...args })
 }
 
-test('deep 访问六语候选目录且不固化作者或版块', () => {
+test('deep 访问八语候选目录且不固化作者或版块', () => {
   const p = plan()
   assert.equal(p.groups.length, 2)
   assert.deepEqual(p.groups.flat().sort(), [...langs].sort())
   const hosts = Object.values(p.sources).flat()
-  assert.equal(new Set(hosts).size, 48)
+  assert.equal(new Set(hosts).size, 64)
+  assert.ok(Object.values(p.sources).every(s=>s.length===8))
   assert.ok(hosts.every(host => /^[a-z0-9.-]+$/.test(host)))
   assert.ok(hosts.includes('bbs.nga.cn') && hosts.includes('x.com') && hosts.includes('xiaohongshu.com'))
   assert.equal(p.mode, 'hybrid')
+})
+
+test('西班牙语、俄语可单查或合查，指定原六语时仍保持原分组',()=>{
+  for (const lang of ['es','ru']) {
+    const p=plan({languages:[lang]})
+    assert.deepEqual(p.groups,[[lang]])
+    assert.ok(p.sources[lang].includes(`${lang}.stackoverflow.com`))
+  }
+  const p=plan({languages:['es','ru'],sitesByLanguage:{es:['example.es'],ru:['example.ru']}})
+  assert.deepEqual(p.groups,[['es'],['ru']])
+  assert.deepEqual(Object.values(p.sources).map(s=>s[0]),['example.es','example.ru'])
+  assert.deepEqual(plan({languages:langs.slice(0,6),workers:3}).groups,[['zh','fr'],['en','ja'],['de','ko']])
+  assert.deepEqual(plan({workers:8}).groups,langs.map(l=>[l]))
+  assert.throws(()=>plan({workers:9}))
+})
+
+test('西俄账号控件和搜索结果不作原帖证据',()=>{
+  const ledger=new api.Ledger(plan({languages:['es','ru']}))
+  for(const [lang,path,account] of [['es','buscar','Mi cuenta'],['ru','поиск','Мой аккаунт']]) {
+    assert.ok(api.hasAccountInfo(`@e1 button "${account}"`))
+    ledger.visit(lang,`https://example.org/${path}/1`)
+    assert.throws(()=>ledger.record(lang,{note:'result'}),/搜索结果/)
+  }
 })
 
 test('每种语言只分配一次，可动态加入目录外网站，可压缩成一名代理', () => {
   const p = plan({ languages: ['fr','ja','fr'], workers: 6, sites: ['new.forum.net'] })
   assert.deepEqual(p.groups, [['fr'], ['ja']])
   assert.ok(p.sources.fr.includes('new.forum.net'))
-  assert.equal(plan({ workers: 1 }).groups[0].length, 6)
+  assert.equal(plan({ workers: 1 }).groups[0].length, 8)
   assert.equal(plan({ workers: 4 }).groups.length, 4)
   assert.equal(plan({ depth: 'quick' }).groups.length, 1)
   assert.throws(() => plan({ languages: ['no'] }))
@@ -40,7 +64,7 @@ test('共享域名与分语言补充域名分别校验、去重，只出现在�
   assert.equal(p.sources.zh.filter(d=>d==='shared.example.org').length,1)
   assert.ok(!p.sources.zh.includes('fr.example.org') && !p.sources.ko.includes('zh.example.org'))
   assert.ok(p.sources.ko.includes('shared.example.org'))
-  for(const bad of [null,[],{es:['example.org']},{en:'example.org'},{zh:['localhost']},{ko:Array(13).fill('example.org')}]) assert.throws(()=>plan({sitesByLanguage:bad}))
+  for(const bad of [null,[],{it:['example.org']},{en:'example.org'},{zh:['localhost']},{ko:Array(13).fill('example.org')}]) assert.throws(()=>plan({sitesByLanguage:bad}))
 })
 
 test('转述只关联到已核实的原文，同一原帖多条引用和独立反例按两个来源统计',()=>{

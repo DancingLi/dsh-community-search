@@ -5,16 +5,17 @@ const object = (properties,required=[]) => ({type:'object',properties,required,a
 const langs = Object.keys(catalog)
 
 export const searchParameters = object({
-  action:{...str('Default search. doctor checks GitHub releases, models and groups, may start Browser Skill and tests the selected browser mode. No site navigation or workers. retry requires confirmation. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
+  action:{...str('Start a new search once. For the same search use retry for gaps or continue for further research, with the latest ID and no new selection or confirmation. doctor checks GitHub releases, models and groups, may start Browser Skill and tests the selected browser mode. No site navigation or workers. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','continue','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
   retryId:str('For retry only. Pass the last retry.id with no other search parameters.'),
+  searchId:str('For continue only. Pass the latest searchId and optionally languages from the initial search. Valid once for 15 minutes in this session.'),
   query:str('Required for search and plan. Public question only, 1–1000 characters. Never put model settings here.'),
-  languages:{type:'array',items:{type:'string',enum:langs},description:'Non-empty array, e.g. ["zh","en"]. All six by default.'},
+  languages:{type:'array',items:{type:'string',enum:langs},description:'Non-empty array, e.g. ["zh","en"] or ["es","ru"] for Spanish and Russian. All eight by default. For the original six use ["zh","en","de","fr","ja","ko"].'},
   sites:{type:'array',items:{type:'string'},description:'Up to 12 shared public domains'},
   sitesByLanguage:{...object(Object.fromEntries(langs.map(l=>[l,{type:'array',items:{type:'string'}}]))),description:'Up to 12 additional domains per language'},
   selection:{...object({
     provider:str('Authorized provider ID'),model:str('Exact model ID'),
-    reasoning_effort:str('Supported effort ID or default'),workers:{type:'integer',enum:[1,2,3,4,5,6]}
-  },['provider','model','reasoning_effort','workers']),description:'For doctor/plan/search, pass the user’s exact one-time choice. Search still requires confirmation.'},
+    reasoning_effort:str('Supported effort ID or default'),workers:{type:'integer',enum:langs.map((_,i)=>i+1)}
+  },['provider','model','reasoning_effort','workers']),description:'Only for doctor/plan/search when the user already specified all four values. Otherwise omit and let the plugin ask once when starting the search.'},
   timeline:{...object({
     tree:str('Existing tree ID'),tasks:object(Object.fromEntries(langs.map(l=>[l,{type:'string'}])))
   },['tree','tasks']),description:'For doctor/plan/search with Timeline, map each requested language to its assigned task ID. IDs use 1–80 letters, digits or _ . : # -.'},
@@ -112,6 +113,10 @@ export function validateSearch(args) {
     requireFields(args,['retryId'])
     if (Object.keys(args).length!==2) fail('INVALID_FIELD','补查仅接受 action 和 retryId')
   } else if ('retryId' in args) fail('INVALID_FIELD','仅补查可以使用 retryId')
+  if (args.action==='continue') {
+    requireFields(args,['searchId'])
+    if (Object.keys(args).some(k=>!['action','searchId','languages'].includes(k))) fail('INVALID_FIELD','继续检索仅接受 action、searchId 和可选的 languages')
+  } else if ('searchId' in args) fail('INVALID_FIELD','仅继续检索可以使用 searchId')
   if (args.browserMode && !['plan','doctor','search'].includes(args.action ?? 'search')) fail('INVALID_FIELD','browserMode 仅适用于 doctor、plan 或 search')
   if (['plan','search'].includes(args.action ?? 'search')) {
     requireFields(args,['query'],'','。预览示例 {"action":"plan","query":"耳机断连"}')

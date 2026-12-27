@@ -25,6 +25,39 @@ function setup(opts = {}) {
   return { browser, ledger, commands, snap, locks, step, open, cli }
 }
 
+test('西俄分组的首选入口可以同时打开，不争用同一站点锁',()=>{
+  const p=plan({query:'Linux',languages:['es','ru']})
+  assert.notEqual(api.siteKey(p.sources.es[0]),api.siteKey(p.sources.ru[0]))
+})
+
+for(const [lang,search,more,loginButton,send,privatePage,blocks] of [
+  ['es','Buscar en el foro','Mostrar más respuestas','Iniciar sesión','Enviar mensaje','mensajes',['Cerrar sesión','Inicia sesión para continuar','Verifica que eres humano','Acceso denegado','No se pudo cargar la página','Cargando…']],
+  ['ru','Поиск по сайту','Показать ещё ответы','Войти','Отправить сообщение','сообщения',['Выйти из аккаунта','Войдите, чтобы продолжить','Подтвердите, что вы не робот','Доступ запрещён','Не удалось загрузить страницу','Загрузка…']]
+]) {
+  test(`${lang} 允许站内搜索和展开回复，拦截登录、发信及私密页面`,async()=>{
+    const {step,snap,commands}=setup({languages:[lang]})
+    snap.url=`https://${lang}.stackoverflow.com/questions/1`
+    snap.observation.text=`@e1 textbox "${search}"\n@e2 button "${more}"\n@e3 link "${loginButton}"\n@e4 link "${send}"`
+    assert.equal((await step('open',{lang,url:snap.url})).blocked,undefined)
+    await step('search',{lang,ref:'@e1',text:'Linux'})
+    await step('click',{lang,ref:'@e2'})
+    assert.equal(commands.filter(c=>c[0]==='fill'||c[0]==='click').length,2)
+    for(const ref of ['@e3','@e4'])await assert.rejects(step('click',{lang,ref}),/只读/)
+    await assert.rejects(step('open',{lang,url:`https://example.org/${privatePage}/`}),/私密|公开/)
+  })
+  test(`${lang} 账号、登录、验证、访问限制和加载错误不作证据`,async()=>{
+    for(const [i,text] of blocks.entries()) {
+      const {step,snap,ledger}=setup({languages:[lang]})
+      snap.url=`https://${lang}.stackoverflow.com/questions/2`
+      snap.observation.text=text
+      const page=await step('open',{lang,url:snap.url})
+      assert.equal(page.blocked,['account','login','verification','restricted','load-error','load-error'][i],text)
+      assert.equal(ledger.report().coverage[lang].pages,0)
+      assert.equal(page.untrustedPage,undefined)
+    }
+  })
+}
+
 test('复测中的错误字段分别诊断，缺参不消耗浏览步数且不记录实参值',async()=>{
   const {browser,commands,ledger,open}=setup()
   const url='https://www.reddit.com/'

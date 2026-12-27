@@ -207,7 +207,7 @@ export async function dispatch(ctx, state, config, args, exec, retryId) {
   const ledger = new Ledger(p)
   const stop = new AbortController()
   const signal = AbortSignal.any([exec.signal,stop.signal,AbortSignal.timeout(p.limits.minutes*60000)])
-  const cli = bridge(config)
+  const cli = bridge(config,ctx.get('subprocess'))
   const run = async (langs,idx) => {
     const id = randomUUID()
     const groupStop=new AbortController()

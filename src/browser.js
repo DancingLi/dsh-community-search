@@ -9,6 +9,9 @@ import { BlockList } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cleanLink, hasAccountInfo } from './search.js'
 import { pageParameters, validatePage } from './parameters.js'
+import { readyBrowser } from './daemon.js'
+
+export { readyBrowser }
 
 const run = promisify(execFile)
 const searchBox = /\bsearchbox\b|(?:textbox|combobox).*?(?:search|搜|查找|検索|검색|찾기|such|recherch|chercher)/i
@@ -28,14 +31,15 @@ async function checkHost(host, lookup) {
   if (!records.length || records.some(r=>privateNetworks.check(r.address,r.family===6?'ipv6':'ipv4'))) throw Error('不允许访问本机或内网地址')
 }
 
-export function bridge(config = {}) {
+export function bridge(config = {},subprocess) {
   const binary = config.browserPath || join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'bsk.exe' : 'bsk')
   if (!isAbsolute(binary)) throw Error('Browser Skill 路径必须是绝对路径')
-  return async (args, signal) => {
+  const cli=async (args, signal) => {
     let stdout
     try {
       const result = await run(binary, [...args,'--json'], {
-        timeout: args[0] === 'request-help' ? 135000 : 40000,
+        timeout: args[0] === 'request-help' ? 135000 : ['status','--version'].includes(args[0]) ? 4000 : 40000,
+        env:{...process.env,BSK_AUTO_START:'0'},
         maxBuffer: 2 * 1024 * 1024, windowsHide:true, signal, cwd:homedir(), encoding:'utf8'
       })
       stdout = result.stdout
@@ -47,7 +51,8 @@ export function bridge(config = {}) {
         throw Object.assign(Error('Browser Skill 需要扩展的无痕访问权限。未使用普通窗口，请在扩展详情检查“允许在无痕模式下运行”。'),{code:'INCOGNITO_REQUIRED'})
       }
       if (/automatic daemon startup (?:failed|is disabled)|cannot start an independent Windows daemon/i.test(message)) {
-        throw Object.assign(Error('Browser Skill 后台服务不可用，请检查 bsk status'),{code:'BROWSER_DAEMON_UNAVAILABLE'})
+        const missing=args[0]==='status' && /ensure daemon is running: automatic daemon startup is disabled \(BSK_AUTO_START=0\)/i.test(message)
+        throw Object.assign(Error('Browser Skill 后台服务不可用，请检查 bsk status'),{code:'BROWSER_DAEMON_UNAVAILABLE',missing})
       }
       if (/no_browser|browser_disconnected/i.test(message)) {
         throw Object.assign(Error('Browser Skill 未连接浏览器，请检查 bsk browsers'),{code:'BROWSER_DISCONNECTED'})
@@ -55,9 +60,12 @@ export function bridge(config = {}) {
       const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|not_found/i.exec(message)?.[0].toLowerCase()
       throw Object.assign(Error(`Browser Skill ${args[0]}: ${code || 'operation failed'}`),{code})
     }
+    if (args[0]==='--version') return /^bsk (\d+\.\d+\.\d+)$/.exec(stdout.trim())?.[1]
     try { return stdout.trim() ? JSON.parse(stdout) : {} }
     catch { throw Error(`Browser Skill ${args[0]}: invalid response`) }
   }
+  cli.ready=(id,signal)=>readyBrowser({binary,cli,subprocess},id,signal)
+  return cli
 }
 
 export function siteKey(host) {
@@ -139,6 +147,18 @@ export class Browser {
   async start() {
     this.signal?.throwIfAborted()
     if (this.started) throw Error('请先关闭当前浏览器会话')
+    if (this.cli.ready) {
+      this.profile()
+      try {
+        const {id,info}=await this.cli.ready(this.browserId,this.signal)
+        this.diagnostics.browser=info
+        this.browserId=id
+      } catch (err) {
+        this.diagnostics.browser=err.info
+        throw err
+      }
+      this.signal?.throwIfAborted()
+    }
     const profile=this.profile()
     this.isolationFailed=true
     let info
@@ -153,6 +173,7 @@ export class Browser {
     await this.bindSession(info)
     this.signal?.throwIfAborted()
     this.isolationFailed=false
+    this.diagnostics.incognito=true
   }
 
   async close() {

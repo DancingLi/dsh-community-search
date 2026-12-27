@@ -68,6 +68,17 @@ test('单一等待者退出不影响其他组，已取消的请求无副作用',
   f.exit()
 })
 
+test('仅在已启动服务的就绪窗口内允许短暂超时，不再发起启动',async()=>{
+  const timeout=Object.assign(Error('private timeout'),{code:'timeout'})
+  const warmup=fixture(missing(),timeout,online)
+  assert.equal((await warmup.ready()).info.connected,true)
+  assert.equal(warmup.launches.length,1)
+  warmup.exit()
+  const first=fixture(timeout,online)
+  await assert.rejects(first.ready(),{code:'BROWSER_STATUS_FAILED'})
+  assert.equal(first.launches.length,0)
+})
+
 test('空列表、权限错误、超时和畸形状态都不启动第二个服务',async()=>{
   for(const [result,code] of [[{...online,browsers:[]},'BROWSER_DISCONNECTED'],[Error('private timeout'),'BROWSER_STATUS_FAILED'],[Object.assign(Error('private'),{code:'EACCES'}),'BROWSER_STATUS_FAILED'],[{},'BROWSER_STATUS_FAILED'],[Object.assign(Error('private'),{code:'BROWSER_DAEMON_UNAVAILABLE'}),'BROWSER_DAEMON_UNAVAILABLE']]) {
     const f=fixture(result)

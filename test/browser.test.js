@@ -704,3 +704,33 @@ test('网页加载超时的回执保留错误码，忽略网页地址和错误�
   const cli=api.bridge({browserPath:process.execPath})
   await assert.rejects(cli(['-e',`process.stderr.write(JSON.stringify({code:'timeout',message:'private site'}));process.exitCode=4`,'--']),/^Error: Browser Skill -e: timeout$/)
 })
+
+test('打开超时仅同步原会话一次，准确匹配目标后恢复，禁止重放或引用旧页面',async()=>{
+  for (const state of ['ready','wrong','account','drift','blank','lost']) {
+    const {browser,snap,step,commands,ledger}=setup()
+    const url='https://www.reddit.com/r/test/comments/demo'
+    browser.cli=async args=>{
+      commands.push(args)
+      if (args[0]==='session') return {session_id:'ssid',browser_instance_id:'one',incognito:true}
+      if (args[0]==='open') throw Object.assign(Error('Browser Skill open: timeout'),{code:'timeout'})
+      if (args[0]==='sync') {
+        if (state==='lost') throw Error('sync failed')
+        return {...snap,session_id:state==='drift'?'different':'ssid',url:state==='wrong'?url+'-old':url,
+          observation:{text:state==='account'?'Google Account: private@example.org':state==='blank'?' ':'Current post body'}}
+      }
+    }
+    await browser.start()
+    const call=step('open',{url})
+    if (state==='ready') {
+      assert.equal((await call).untrustedPage,'Current post body')
+      assert.equal(browser.diagnostics.recoveredTimeouts,1)
+      await step('cite',{note:'body',quote:'Current post body'})
+    } else if (state==='account') assert.equal((await call).blocked,'account')
+    else if (state==='drift') await assert.rejects(call,{code:'INCOGNITO_REQUIRED'})
+    else await assert.rejects(call,{code:'timeout'})
+    if (state!=='ready') assert.equal(ledger.rows.en.pages.size,0)
+    assert.deepEqual(commands.map(a=>a[0]),['session','open','sync'])
+    assert.ok(commands[2].includes('--session') && commands[2].includes('ssid'))
+    await browser.close()
+  }
+})

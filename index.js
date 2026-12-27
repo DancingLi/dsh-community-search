@@ -81,7 +81,7 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(()=>ctx.tools.register({
     name:'community_search',
-    description:'六语社区搜索。action=doctor checks GitHub releases, model settings and a temporary incognito session, starting Browser Skill if needed. No workers. Use action=plan with query to preview. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
+    description:'六语社区搜索。action=doctor checks GitHub releases, models and a temporary Browser Skill session without workers. Default incognito. With user permission set browserMode=standard for a dedicated normal window. Preview with action=plan and query. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
     parameters:searchParameters,
     output:textOutput,
     async execute(args,exec) {

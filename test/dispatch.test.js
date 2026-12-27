@@ -21,8 +21,8 @@ function host(prefs=config) {
         const session_id=this.scope
         if (args[0]==='session') {
           if (ctx.startError) throw ctx.startError
-          if (ctx.denyIncognito) throw Object.assign(Error('无痕权限被拒绝'),{code:'INCOGNITO_REQUIRED'})
-          return {session_id,browser_instance_id:'demo',agent_window_id:42}
+          if (ctx.denyIncognito && args.includes('--incognito')) throw Object.assign(Error('无痕权限被拒绝'),{code:'INCOGNITO_REQUIRED'})
+          return {session_id,browser_instance_id:'demo',agent_window_id:42,...ctx.startFields}
         }
         if (args[0]==='close') {
           if (ctx.closeError) throw ctx.closeError
@@ -179,7 +179,7 @@ test('doctor 无需问题，不访问网页或调用模型，缺少明确选择�
   assert.equal(r.pluginVersion,status.updates.version)
   assert.equal(r.release.latest,'1.1.9')
   assert.equal(r.release.state,'available')
-  assert.equal(r.schemas.searchFields,11)
+  assert.equal(r.schemas.searchFields,12)
   assert.equal(r.schemas.pageFields,14)
   assert.equal(r.schemas.valid,true)
   assert.equal(r.model.state,'needs-selection')
@@ -279,6 +279,102 @@ test('检索回执按网址去重，统计模型、无痕、语言及有返回�
   assert.equal(bad.workers[0].reason,'BROWSER_START_FAILED')
   assert.doesNotMatch(JSON.stringify(bad),/private/i)
   assert.equal(bad.totals.verifiedWorkers+bad.totals.uniquePages+bad.totals.exchanges,0)
+})
+
+test('普通会话自检和计划明确显示浏览方式，默认无痕受拒后不静默切换',async t=>{
+  const f=doctorHost(t,config)
+  f.ctx.denyIncognito=true
+  const denied=await f.doctor()
+  assert.equal(denied.browser.reason,'INCOGNITO_REQUIRED')
+  assert.match(denied.browser.guidance,/standard/)
+  assert.equal(f.browserCalls.length,1)
+  const p=await f.run({action:'plan',browserMode:'standard'})
+  assert.equal(p.browserMode,'standard')
+  assert.equal(p.requiresConfirmation,true)
+  assert.equal(f.browserCalls.length,1)
+  f.ctx.startFields={incognito:false}
+  const report=await f.doctor({browserMode:'standard'})
+  assert.equal(report.state,'ready')
+  assert.equal(report.browser.mode,'standard')
+  assert.equal(report.browser.incognito,false)
+  assert.equal(report.browser.cleanup,'closed')
+  assert.ok(!f.browserCalls[1].includes('--incognito') && f.browserCalls[1].includes('--no-focus'))
+  assert.equal(f.calls.length,0)
+  await assert.rejects(f.run({browserMode:'normal'}),/browserMode/)
+})
+
+test('普通搜索保留显式确认、实例、分组和专属会话，未声明无痕的真实格式可用',async t=>{
+  const f=host({...config,workers:3,browserId:'demo'})
+  t.after(f.cleanup)
+  const prompts=[]
+  f.ctx.denyIncognito=true
+  f.ctx.research=readPosts
+  f.ctx.userQuestions.ask=async({questions})=>{
+    prompts.push(questions[0].question)
+    return {answers:[{id:'confirm',selected:['确认分派']}]}
+  }
+  const report=await f.run({browserMode:'standard',mode:'semantic'})
+  assert.equal(report.state,'complete')
+  assert.equal(report.browserMode,'standard')
+  assert.equal(report.totals.incognitoWorkers,0)
+  assert.equal(report.totals.verifiedWorkers,3)
+  assert.equal(report.sourceCount,6)
+  assert.equal(prompts.length,1)
+  assert.match(prompts[0],/普通.*登录状态/)
+  assert.doesNotMatch(prompts[0],/无痕窗口/)
+  const started=f.browserCalls.filter(c=>c[0]==='session')
+  assert.equal(started.length,3)
+  assert.ok(started.every(a=>a.includes('--no-focus') && a.includes('demo') && !a.includes('--incognito')))
+  assert.deepEqual(new Set(f.browserCalls.filter(c=>c[0]==='close').map(c=>c.at(-1))),new Set(started.map(c=>c.at(-1))))
+})
+
+test('普通窗口遇到账号信息仍拦截，只补查失败语种并保留普通会话确认',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  const prompts=[]
+  f.ctx.userQuestions.ask=async({questions})=>{
+    prompts.push(questions[0].question)
+    return {answers:[{id:'confirm',selected:[questions[0].options[0].label]}]}
+  }
+  f.ctx.pageText=url=>url.endsWith('/fr')?'Google Account: private@example.org':null
+  f.ctx.research=async(group,act)=>{
+    for (const lang of group) {
+      const page=await act({action:'open',lang,url:`https://${posts[lang]}/thread/${lang}`})
+      if (!page.blocked) await act({action:'cite',lang,note:'article'})
+    }
+  }
+  const r=await f.run({languages:['zh','fr'],browserMode:'standard'})
+  assert.equal(r.state,'partial')
+  assert.deepEqual(r.retry.languages,['fr'])
+  assert.doesNotMatch(JSON.stringify(r),/private@example/)
+  f.ctx.pageText=null
+  const retry=JSON.parse(await f.tool.execute({action:'retry',retryId:r.retry.id},{agent:f.root,signal:f.ctrl.signal}))
+  assert.equal(retry.state,'complete')
+  assert.equal(retry.browserMode,'standard')
+  assert.deepEqual(retry.groups,[['fr']])
+  assert.match(prompts[1],/补查.*普通.*登录状态/)
+  assert.ok(!f.browserCalls.some(c=>c.includes('--incognito')))
+})
+
+test('普通模式拒绝创建时或浏览期间的实例、会话和模式漂移',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.userQuestions.ask=async()=>({answers:[{id:'confirm',selected:['确认分派']}]})
+  const options={languages:['en'],browserMode:'standard'}
+  f.ctx.startFields={incognito:true}
+  const failed=await f.run(options)
+  assert.equal(failed.startedWorkers,0)
+  assert.equal(failed.workers[0].reason,'BROWSER_IDENTITY_MISMATCH')
+  f.ctx.startFields={incognito:false}
+  f.ctx.research=async(group,act)=>{await act({action:'open',lang:'en',url:'https://news.ycombinator.com/item?id=8863'})}
+  for (const drift of [{incognito:true},{browser_instance_id:'wrong'},{session_id:'wrong'}]) {
+    f.ctx.replyFields=()=>drift
+    const r=await f.run(options)
+    assert.equal(r.state,'blocked')
+    assert.equal(r.workers[0].reason,'BROWSER_ISOLATION_LOST')
+    assert.equal(r.totals.uniquePages,0)
+    assert.doesNotMatch(r.guidance,/允许在无痕模式/)
+  }
 })
 
 test('无痕不可用时在启动计费子代理前停止，报告明确区分浏览器权限',async t=>{

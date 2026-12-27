@@ -59,10 +59,11 @@ const ctx={
 }
 apply(ctx,{...route,autoUpdate:false,workers:6,effort:'default',dispatch:'auto'})
 const search=project(tools,root,'community_search',[
-  'action','retryId','query','languages','sites','sitesByLanguage','selection','timeline','depth','mode','attended'
+  'action','retryId','query','languages','sites','sitesByLanguage','selection','timeline','depth','mode','attended','browserMode'
 ])
 assert.deepEqual(search.properties.languages.items.enum,languages)
 assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor'},''),[])
+assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor',browserMode:'standard'},''),[])
 assert.match(search.properties.languages.description,/\["zh"/)
 assert.deepEqual(search.properties.selection.required,['provider','model','reasoning_effort','workers'])
 assert.deepEqual(Object.keys(search.properties.timeline.properties.tasks.properties),languages)
@@ -80,4 +81,4 @@ for(const schema of pages) {
   assert.ok(validateJsonSchemaValue(schema,{...args,lang:' '},'').length)
   assert.ok(validateJsonSchemaValue(schema,{...args,lang:lang==='zh'?'en':'zh'},'').length)
 }
-console.log('DSH native contract OK: community_search 11 fields, community_page 14 fields × 6 languages')
+console.log('DSH native contract OK: community_search 12 fields, community_page 14 fields × 6 languages')

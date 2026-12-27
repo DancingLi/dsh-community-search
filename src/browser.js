@@ -57,7 +57,7 @@ export function bridge(config = {},subprocess) {
       if (/no_browser|browser_disconnected/i.test(message)) {
         throw Object.assign(Error('Browser Skill 未连接浏览器，请检查 bsk browsers'),{code:'BROWSER_DISCONNECTED'})
       }
-      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|not_found/i.exec(message)?.[0].toLowerCase()
+      const code = err.killed && args[0]==='status' ? 'timeout' : /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|not_found/i.exec(message)?.[0].toLowerCase()
       throw Object.assign(Error(`Browser Skill ${args[0]}: ${code || 'operation failed'}`),{code})
     }
     if (args[0]==='--version') return /^bsk (\d+\.\d+\.\d+)$/.exec(stdout.trim())?.[1]
@@ -105,12 +105,10 @@ function validId(value) {
   return typeof value==='string' && /^[^-\s\p{C}][^\s\p{C}]*$/u.test(value)
 }
 
-function isolationError() {
-  return Object.assign(Error('无法确认无痕会话'),{code:'INCOGNITO_REQUIRED'})
-}
-
 export class Browser {
-  constructor({ledger, idx, locks, cli, signal, attachments, attended = false, browserId, abort, lookup=resolveHost}) {
+  constructor({ledger, idx, locks, cli, signal, attachments, attended = false, browserId, browserMode='incognito', abort, lookup=resolveHost}) {
+    if (!['incognito','standard'].includes(browserMode)) throw Error('无效的浏览器模式')
+    this.incognito=browserMode==='incognito'
     Object.assign(this,{ledger,idx,locks,cli,signal,attachments,attended,browserId,abort,lookup})
     this.langs = ledger.plan.groups[idx]
     this.parameters = pageParameters(this.langs)
@@ -123,23 +121,28 @@ export class Browser {
     this.unavailable = new Set()
   }
 
+  isolationError() {
+    return this.incognito ? Object.assign(Error('无法确认无痕会话'),{code:'INCOGNITO_REQUIRED'}) :
+      Object.assign(Error('无法确认普通专属窗口的会话或实例'),{code:'BROWSER_IDENTITY_MISMATCH'})
+  }
+
   profile() {
-    if (this.isolationFailed || this.isolationLost) throw isolationError()
+    if (this.isolationFailed || this.isolationLost) throw this.isolationError()
     if (this.session) return []
     const selector=this.browserId ?? ''
-    if (typeof selector!=='string' || selector.trim()!==selector || /^-|\p{C}/u.test(selector)) throw isolationError()
-    return ['--incognito',...(selector ? ['--browser',selector] : [])]
+    if (typeof selector!=='string' || selector.trim()!==selector || /^-|\p{C}/u.test(selector)) throw this.isolationError()
+    return [...(this.incognito ? ['--incognito'] : []),...(selector ? ['--browser',selector] : [])]
   }
 
   async bindSession(info) {
     const instance=info?.browser_instance_id
-    if (!validId(info?.session_id) || !validId(instance) || (info.incognito!==undefined && info.incognito!==true)) throw isolationError()
+    if (!validId(info?.session_id) || !validId(instance) || (info.incognito!==undefined && info.incognito!==this.incognito)) throw this.isolationError()
     if (this.browserId && this.browserId!==instance) {
-      if (this.diagnostics.browser?.connected) throw isolationError()
+      if (this.diagnostics.browser?.connected) throw this.isolationError()
       const browsers=await this.cli(['browsers'],this.signal)
-      if (!Array.isArray(browsers)) throw isolationError()
+      if (!Array.isArray(browsers)) throw this.isolationError()
       const matches=browsers.filter(b=>b?.label===this.browserId || b?.instance_id===this.browserId)
-      if (matches.length!==1 || matches[0].instance_id!==instance) throw isolationError()
+      if (matches.length!==1 || matches[0].instance_id!==instance) throw this.isolationError()
     }
     this.session=info.session_id
     this.instance=instance
@@ -174,7 +177,7 @@ export class Browser {
     await this.bindSession(info)
     this.signal?.throwIfAborted()
     this.isolationFailed=false
-    this.diagnostics.incognito=true
+    this.diagnostics.incognito=this.incognito
   }
 
   async close() {
@@ -191,17 +194,17 @@ export class Browser {
   binding() { return this.session ? ['--session',this.session] : ['--scope',this.scope] }
 
   async invoke(args, context = true) {
-    if (this.isolationLost) throw isolationError()
+    if (this.isolationLost) throw this.isolationError()
     const bind = context && this.snapshot?.context_id ? ['--context',this.snapshot.context_id] : []
     const receipt=await this.cli([...args,...this.binding(),...bind], this.signal)
     if (this.session && ((receipt?.session_id!==undefined && receipt.session_id!==this.session) ||
         (receipt?.browser_instance_id!==undefined && receipt.browser_instance_id!==this.instance) ||
-        (receipt?.incognito!==undefined && receipt.incognito!==true))) throw isolationError()
+        (receipt?.incognito!==undefined && receipt.incognito!==this.incognito))) throw this.isolationError()
     return receipt
   }
 
   inspect(snap) {
-    if (!validId(snap?.session_id) || (!this.session && snap.incognito!==undefined && snap.incognito!==true)) throw isolationError()
+    if (!validId(snap?.session_id) || (!this.session && snap.incognito!==undefined && snap.incognito!==this.incognito)) throw this.isolationError()
     if (!snap.observation) throw Error('无法确认浏览器会话，请重新观察')
     this.session = snap.session_id
     this.snapshot = snap
@@ -241,6 +244,25 @@ export class Browser {
     if (owner && owner !== this.scope) throw Error('Site busy. Choose a different site.')
   }
 
+  async navigate(url,profile) {
+    try {
+      return await this.invoke(['open',url,'--no-focus','--wait-until','domcontentloaded','--timeout-ms','15000','--full','--max-tokens','2600',...profile],false)
+    } catch (err) {
+      this.signal?.throwIfAborted()
+      if (!this.session || !['timeout','timed_out'].includes(err.code)) throw err
+      let fresh
+      try { fresh=await this.invoke(['sync','--full','--max-tokens','2600'],false) }
+      catch (syncError) {
+        this.signal?.throwIfAborted()
+        if (syncError.code || /user_aborted/i.test(syncError.message)) throw syncError
+        throw err
+      }
+      if (fresh?.session_id!==this.session || fresh.url!==url || typeof fresh.observation?.text!=='string' || !fresh.observation.text.trim()) throw err
+      this.diagnostics.recoveredTimeouts=(this.diagnostics.recoveredTimeouts ?? 0)+1
+      return fresh
+    }
+  }
+
   async open(lang, raw, discovered = false) {
     const u = safeUrl(raw)
     const site = siteKey(u.hostname)
@@ -261,7 +283,7 @@ export class Browser {
     this.started = true
     let snap
     try {
-      snap = await this.invoke(['open', u.href, '--no-focus', '--wait-until','domcontentloaded', '--timeout-ms','15000', '--full', '--max-tokens','2600', ...profile],false)
+      snap = await this.navigate(u.href,profile)
       if (!this.session && (this.browserId || snap?.browser_instance_id!==undefined)) await this.bindSession(snap)
       this.signal?.throwIfAborted()
       return this.inspect(snap)
@@ -300,14 +322,14 @@ export class Browser {
       for (const command of commands) await this.invoke(command)
     } catch (err) {
       this.signal?.throwIfAborted()
-      if (err.code==='INCOGNITO_REQUIRED' || String(err.message).includes('user_aborted')) throw err
+      if (['INCOGNITO_REQUIRED','BROWSER_IDENTITY_MISMATCH'].includes(err.code) || String(err.message).includes('user_aborted')) throw err
       return { warning:'Action uncertain. Inspected state, never replay blindly.', ...await this.observe() }
     }
     return this.observe()
   }
 
   async act(a,stepSignal) {
-    if (this.isolationLost) throw isolationError()
+    if (this.isolationLost) throw this.isolationError()
     if (this.running) throw Error('A browser step is already running')
     const ownerSignal=this.signal
     if (stepSignal) this.signal=ownerSignal ? AbortSignal.any([ownerSignal,stepSignal]) : stepSignal
@@ -326,7 +348,7 @@ export class Browser {
       }
       return result
     } catch (err) {
-      if (err.code==='INCOGNITO_REQUIRED') {
+      if (['INCOGNITO_REQUIRED','BROWSER_IDENTITY_MISMATCH'].includes(err.code)) {
         this.isolationLost=true
         this.snapshot=this.current=this.lang=this.reason=undefined
         for (const assigned of this.langs) this.ledger.rows[assigned].current=undefined

@@ -12,7 +12,7 @@ function schemas(ctx,agent,groups) {
   const fields=s=>Object.keys(s?.properties ?? {}).length
   const shape=(s,keys)=>s?.type==='object' && s.additionalProperties===false && keys.every(k=>s.properties?.[k]?.type)
   const searchFields=fields(search),pageFields=fields(pages[0])
-  const valid=searchFields===11 && shape(search,Object.keys(searchParameters.properties)) && search.properties.action.enum?.includes('doctor') &&
+  const valid=searchFields===12 && shape(search,Object.keys(searchParameters.properties)) && search.properties.action.enum?.includes('doctor') &&
     pages.every((page,i)=>fields(page)===14 && shape(page,['action','lang','url','note','quote','lead']) &&
       page.required?.includes('action') && page.required.includes('lang') && page.properties.lang.enum?.join(',')===groups[i].join(','))
   return {valid:!!valid,searchFields,pageFields,searchSource:registered?'registration':'definition',pageSource:'definition'}
@@ -51,11 +51,11 @@ async function inspectModel(ctx,agent,signal,config,args,p) {
   }
 }
 
-async function inspectBrowser(ctx,config,signal,p) {
+async function inspectBrowser(ctx,config,signal,p,browserMode='incognito') {
   let b,reason,cleanup='not-needed'
   try {
     const cli=bridge(config,ctx.get('subprocess'))
-    b=new Browser({ledger:new Ledger(p),idx:0,locks:new Map(),cli,browserId:config.browserId,signal})
+    b=new Browser({ledger:new Ledger(p),idx:0,locks:new Map(),cli,browserId:config.browserId,browserMode,signal})
     await b.start()
   } catch (err) {
     reason=browserHint(err.code)?err.code:'BROWSER_START_FAILED'
@@ -66,7 +66,7 @@ async function inspectBrowser(ctx,config,signal,p) {
     }
   }
   signal.throwIfAborted()
-  return {...b?.diagnostics.browser,incognito:b?.diagnostics.incognito===true,cleanup,reason,guidance:browserHint(reason)}
+  return {...b?.diagnostics.browser,mode:browserMode,incognito:b?.diagnostics.incognito===true,cleanup,reason,guidance:browserHint(reason)}
 }
 
 export async function doctor(ctx,state,config,args,exec) {
@@ -80,7 +80,7 @@ export async function doctor(ctx,state,config,args,exec) {
   signal.throwIfAborted()
   state.stops.add(stop)
   try {
-    const checks=await Promise.allSettled([releaseInfo(signal),inspectModel(ctx,exec.agent,signal,config,args,p),inspectBrowser(ctx,config,signal,p)])
+    const checks=await Promise.allSettled([releaseInfo(signal),inspectModel(ctx,exec.agent,signal,config,args,p),inspectBrowser(ctx,config,signal,p,args.browserMode)])
     signal.throwIfAborted()
     const [release,model,browser]=checks.map(check=>{
       if (check.status==='rejected') throw check.reason

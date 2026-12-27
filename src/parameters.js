@@ -5,7 +5,7 @@ const object = (properties,required=[]) => ({type:'object',properties,required,a
 const langs = Object.keys(catalog)
 
 export const searchParameters = object({
-  action:{...str('Default search. doctor checks GitHub releases, models and groups, may start Browser Skill and tests a temporary incognito session. No site navigation or workers. retry requires confirmation. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
+  action:{...str('Default search. doctor checks GitHub releases, models and groups, may start Browser Skill and tests the selected browser mode. No site navigation or workers. retry requires confirmation. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
   retryId:str('For retry only. Pass the last retry.id with no other search parameters.'),
   query:str('Required for search and plan. Public question only, 1–1000 characters. Never put model settings here.'),
   languages:{type:'array',items:{type:'string',enum:langs},description:'Non-empty array, e.g. ["zh","en"]. All six by default.'},
@@ -20,6 +20,7 @@ export const searchParameters = object({
   },['tree','tasks']),description:'For doctor/plan/search with Timeline, map each requested language to its assigned task ID. IDs use 1–80 letters, digits or _ . : # -.'},
   depth:str('deep exchanges leads. quick uses one worker.',['deep','quick']),
   mode:str('hybrid uses screenshots only when needed.',['hybrid','semantic','visual']),
+  browserMode:{...str('For doctor/plan/search. Default incognito. With user permission choose standard for a dedicated agent window sharing browser login state. No automatic fallback.',['incognito','standard']),default:'incognito'},
   attended:{type:'boolean',description:'Offer interactive help with verification. Default skip.'}
 })
 
@@ -111,6 +112,7 @@ export function validateSearch(args) {
     requireFields(args,['retryId'])
     if (Object.keys(args).length!==2) fail('INVALID_FIELD','补查仅接受 action 和 retryId')
   } else if ('retryId' in args) fail('INVALID_FIELD','仅补查可以使用 retryId')
+  if (args.browserMode && !['plan','doctor','search'].includes(args.action ?? 'search')) fail('INVALID_FIELD','browserMode 仅适用于 doctor、plan 或 search')
   if (['plan','search'].includes(args.action ?? 'search')) {
     requireFields(args,['query'],'','。预览示例 {"action":"plan","query":"耳机断连"}')
     if (args.query.length>1000) fail('INVALID_FIELD','query 最多 1000 字符')

@@ -51,25 +51,28 @@ export function apply(ctx, config = {}) {
   const state={active:new Map(),locks:new Map(),stops:new Set(),retries:new WeakMap(),inUse:0}
   watch(ctx,config,state)
   ctx.effect(()=>ctx.tools.guard(exec=>{
-    if (!state.active.has(exec.agent?.id)) return
-    if (exec.name==='community_page' || (exec.name==='skill' && exec.arguments?.name==='browser-skill')) return
+    const task=state.active.get(exec.agent?.id)
+    if (!task) return
+    if (task.live && task.verified && (exec.name==='community_page' || (task.skill && exec.name==='skill' && exec.arguments?.name==='browser-skill'))) return
     return '社区检索员只能使用其专属浏览器工具。'
   }))
   ctx.on('agent/created',({agent})=>{
     const task = state.active.get(agent.id)
     if (!task) return
-    const actual=agent.model?.current()
+    if (!task.live || task.verified) throw task.rejectSelection('WORKER_SELECTION_MISMATCH')
+    const actual=agent.model?.current?.()
     const expected=task.expected
     if (!actual || actual.provider!==expected.provider || actual.model!==expected.model || actual.reasoningEffort!==expected.reasoningEffort) {
-      throw Object.assign(Error('检索员实际模型或思考等级与已确认配置不一致'),{code:'WORKER_SELECTION_MISMATCH'})
+      throw task.rejectSelection('WORKER_SELECTION_MISMATCH')
     }
-    task.verified=true
     task.release = agent.ctx.effect(()=>{
       const tools = agent.ctx.tools
-      const restriction = tools.restrict({allow:tools.getRegistration?.('skill',agent) ? ['skill'] : []})
+      task.skill=!!tools.getRegistration?.('skill',agent)
+      const restriction = tools.restrict({allow:task.skill ? ['skill'] : []})
       const unregister = tools.register(workerTool(task,agent.id))
       return ()=>{unregister();restriction()}
     })
+    task.verified=true
   },{global:true})
   ctx.effect(()=>()=>{
     for(const controller of state.stops) controller.abort()

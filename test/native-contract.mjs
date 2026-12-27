@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { apply } from '../index.js'
+import { Browser } from '../src/browser.js'
+
+const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE }=process.env
+assert.ok(DSH_INSTALL_DIR,'请在 DSH 终端运行 node test/native-contract.mjs，或设置 DSH_INSTALL_DIR 指向 DSH CLI 目录')
+if (DSH_INSTALL_DIR.includes('app.asar') && !process.versions.electron) {
+  assert.ok(DSH_NODE_EXECUTABLE,'Desktop 需要 DSH_NODE_EXECUTABLE 指向 Electron')
+  const child=spawnSync(DSH_NODE_EXECUTABLE,[import.meta.filename],{
+    env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},stdio:'inherit'
+  })
+  if(child.error) throw child.error
+  process.exit(child.status ?? 1)
+}
+
+const host=createRequire(join(DSH_INSTALL_DIR,'package.json'))
+const {NativeToolRegistry,ToolStep}=host('@deepseek-ai/dsh-tools/pipeline')
+const {projectToolSchema,assertObjectJsonSchema,validateJsonSchemaValue}=host('@deepseek-ai/dsh-tools')
+const languages=['zh','en','de','fr','ja','ko']
+const tools=new NativeToolRegistry()
+const route={provider:'fixture',model:'offline'}
+const root={id:'root'}
+const pages=[]
+let created
+
+function project(registry,agent,name,fields) {
+  const declaration=ToolStep.capture(registry,agent).declarations.find(d=>d.name===name)
+  assert.ok(declaration,name)
+  const schema=projectToolSchema(declaration,true).parameters
+  assertObjectJsonSchema(schema)
+  assert.equal(schema.additionalProperties,false)
+  assert.deepEqual(Object.keys(schema.properties).sort(),fields.sort())
+  return schema
+}
+
+tools.guard=()=>()=>{}
+Browser.prototype.start=async function(){this.cli=()=>assert.fail('offline only')}
+const ctx={
+  tools, effect:fn=>fn(), on(event,fn){if(event==='agent/created') created=fn}, get(key){return this[key]},
+  subagentModelSelection:{allowedRoutes:()=>[route]},
+  llm:{resolveModelInfo:async()=>({}),resolveCallConfig:async spec=>spec},
+  subagents:{
+    rootOf:()=>root,capacityOf:()=>({running:0,limit:6}),resolveMaxDepth:()=>1,
+    getProvider:()=>({continuable:true,capabilities:{agentOptions:true}}),
+    async startActivation({childId,agentOptions}) {
+      const registry=new NativeToolRegistry()
+      registry.restrict=()=>()=>{}
+      const agent={id:childId,model:{current:()=>agentOptions},ctx:{effect:ctx.effect,tools:registry}}
+      await created({agent})
+      pages.push(project(registry,agent,'community_page',[
+        'action','lang','url','ref','text','up','note','stance','quote','date','relation','originalUrl','location','lead'
+      ]))
+      return {childId,result:Promise.resolve({stopReason:'completed'}),dispose:async()=>{}}
+    }
+  }
+}
+apply(ctx,{...route,autoUpdate:false,workers:6,effort:'default',dispatch:'auto'})
+const search=project(tools,root,'community_search',[
+  'action','retryId','query','languages','sites','sitesByLanguage','selection','timeline','depth','mode','attended'
+])
+assert.deepEqual(search.properties.languages.items.enum,languages)
+assert.match(search.properties.languages.description,/\["zh"/)
+assert.deepEqual(search.properties.selection.required,['provider','model','reasoning_effort','workers'])
+assert.deepEqual(Object.keys(search.properties.timeline.properties.tasks.properties),languages)
+const input={query:'offline',languages}
+assert.deepEqual(validateJsonSchemaValue(search,input,''),[])
+const result=JSON.parse(await tools.get('community_search',root).execute(input,{agent:root,signal:AbortSignal.timeout(10000)}))
+assert.equal(pages.length,6,JSON.stringify(result.workers))
+assert.deepEqual(pages.flatMap(p=>p.properties.lang.enum).sort(),[...languages].sort())
+for(const schema of pages) {
+  assert.deepEqual(schema.required,['action','lang'])
+  const [lang]=schema.properties.lang.enum
+  const args={action:'open',lang,url:'https://example.com/'}
+  assert.deepEqual(validateJsonSchemaValue(schema,args,''),[])
+  assert.equal(validateJsonSchemaValue(schema,{},'').length,2)
+  assert.ok(validateJsonSchemaValue(schema,{...args,lang:' '},'').length)
+  assert.ok(validateJsonSchemaValue(schema,{...args,lang:lang==='zh'?'en':'zh'},'').length)
+}
+console.log('DSH native contract OK: community_search 11 fields, community_page 14 fields × 6 languages')

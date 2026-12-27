@@ -8,7 +8,7 @@ export const searchParameters = object({
   action:{...str('Default search. retry requires user confirmation. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','plan','sources','status','configure','configure_updates','check_update']),default:'search'},
   retryId:str('For retry only. Pass the last retry.id with no other search parameters.'),
   query:str('Required for search and plan. Public question only, 1–1000 characters. Never put model settings here.'),
-  languages:{type:'array',items:{type:'string',enum:langs},description:'All six by default'},
+  languages:{type:'array',items:{type:'string',enum:langs},description:'Non-empty array, e.g. ["zh","en"]. All six by default.'},
   sites:{type:'array',items:{type:'string'},description:'Up to 12 shared public domains'},
   sitesByLanguage:{...object(Object.fromEntries(langs.map(l=>[l,{type:'array',items:{type:'string'}}]))),description:'Up to 12 additional domains per language'},
   selection:{...object({
@@ -17,7 +17,7 @@ export const searchParameters = object({
   },['provider','model','reasoning_effort','workers']),description:'For plan/search, pass the user’s exact one-time choice. Search still requires confirmation.'},
   timeline:{...object({
     tree:str('Existing tree ID'),tasks:object(Object.fromEntries(langs.map(l=>[l,{type:'string'}])))
-  },['tree','tasks']),description:'For plan/search with Timeline, map each requested language to its assigned task ID.'},
+  },['tree','tasks']),description:'For plan/search with Timeline, map each requested language to its assigned task ID. IDs use 1–80 letters, digits or _ . : # -.'},
   depth:str('deep exchanges leads. quick uses one worker.',['deep','quick']),
   mode:str('hybrid uses screenshots only when needed.',['hybrid','semantic','visual']),
   attended:{type:'boolean',description:'Offer interactive help with verification. Default skip.'}
@@ -43,43 +43,66 @@ export function pageParameters(group) {
 
 export function openExample(p,idx) {
   const lang=p.groups[idx][0]
-  return JSON.stringify({action:'open',lang,url:`https://${p.sources[lang][0]}/`})
+  return openCall(lang,p.sources[lang][0])
+}
+
+function openCall(lang,site) {
+  return JSON.stringify({action:'open',lang,url:`https://${site}/`})
 }
 
 function fail(code,message) {
   throw Object.assign(Error(`${code} ${message}`),{code})
 }
 
+const aliases={language:'lang',op:'action',uri:'url',reasoningEffort:'reasoning_effort'}
+
+function unknownField(key,schema,field,prefix) {
+  if (field==='community_search' && ['language','lang'].includes(key)) {
+    fail('UNKNOWN_FIELD',`请将 ${key} 改为 languages，如 ["zh","en"]`)
+  }
+  if (Object.hasOwn(aliases,key) && Object.hasOwn(schema.properties,aliases[key])) {
+    const target=aliases[key]
+    const hint=target==='lang'?`，本组仅可用 ${schema.properties.lang.enum.join(', ')}`:''
+    fail('UNKNOWN_FIELD',`请将 ${key} 改为 ${prefix}${target}${hint}`)
+  }
+  fail('UNKNOWN_FIELD',`${field} 仅支持 ${Object.keys(schema.properties).join(', ')}`)
+}
+
 function validate(value,schema,field) {
-  const invalid=()=>fail('INVALID_FIELD',`请检查字段 ${field} 的类型或可选值`)
+  const invalid=()=>{
+    if (field==='languages') fail('INVALID_FIELD',`languages 需要非空数组，如 ["zh","en"]，仅支持 ${langs.join(', ')}`)
+    const options=schema.enum ? `，可选 ${schema.enum.join(', ')}` : ''
+    fail('INVALID_FIELD',`${field} 需要 ${schema.type}${options}`)
+  }
   if (schema.type==='array') {
     if (!Array.isArray(value)) invalid()
+    if (field==='languages' && !value.length) invalid()
+    if (value.length>12 && (field==='sites' || field.startsWith('sitesByLanguage.'))) fail('INVALID_FIELD',`${field} 最多指定 12 个域名`)
     for (const item of value) validate(item,schema.items,field)
   } else if (schema.type==='object') {
     if (!value || typeof value!=='object' || Array.isArray(value)) invalid()
-    for (const key of Object.keys(value)) {
-      if (!Object.hasOwn(schema.properties,key)) {
-        if (key==='language' || key==='op') {
-          const target=key==='op'?'action':schema===searchParameters?'languages':'lang'
-          fail('UNKNOWN_FIELD',`请将 ${key} 改为 ${target}`)
-        }
-        fail('UNKNOWN_FIELD',`仅支持 ${Object.keys(schema.properties).join(', ')}`)
-      }
-      validate(value[key],schema.properties[key],key)
+    const keys=Object.keys(value)
+    const root=field==='community_search' || field==='community_page'
+    const prefix=root?'':`${field}.`
+    for (const key of keys) {
+      if (!Object.hasOwn(schema.properties,key)) unknownField(key,schema,field,prefix)
     }
-    requireFields(value,schema.required)
+    requireFields(value,schema.required,prefix,field==='community_page'?pageHint(schema):'')
+    for (const key of keys) {
+      validate(value[key],schema.properties[key],prefix+key)
+    }
   } else {
     if (schema.type==='integer' ? !Number.isInteger(value) : typeof value!==schema.type) invalid()
     if (schema.enum && !schema.enum.includes(value)) {
-      if (field==='lang') fail('UNASSIGNED_LANGUAGE',`本组仅分配了 ${schema.enum.join(', ')}`)
+      if (field==='lang' && langs.includes(value)) fail('UNASSIGNED_LANGUAGE',`本组 lang 仅可用 ${schema.enum.join(', ')}`)
       invalid()
     }
   }
 }
 
-function requireFields(args,fields) {
-  const missing=fields.filter(k=>!Object.hasOwn(args,k) || (typeof args[k]==='string' && !args[k].trim()))
-  if (missing.length) fail('MISSING_FIELD',`缺少 ${missing.join(', ')}`)
+function requireFields(args,fields,prefix='',hint='') {
+  const missing=fields.filter(k=>!Object.hasOwn(args,k) || args[k]===undefined || (typeof args[k]==='string' && !args[k].trim()))
+  if (missing.length) fail('MISSING_FIELD',`缺少 ${missing.map(k=>prefix+k).join(', ')}${hint}`)
 }
 
 export function validateSearch(args) {
@@ -88,23 +111,34 @@ export function validateSearch(args) {
     requireFields(args,['retryId'])
     if (Object.keys(args).length!==2) fail('INVALID_FIELD','补查仅接受 action 和 retryId')
   } else if ('retryId' in args) fail('INVALID_FIELD','仅补查可以使用 retryId')
-  if (['plan','search'].includes(args.action ?? 'search')) requireFields(args,['query'])
-  else if (args.selection || args.timeline) fail('INVALID_FIELD','selection 和 timeline 仅适用于 plan 或 search')
+  if (['plan','search'].includes(args.action ?? 'search')) {
+    requireFields(args,['query'],'','。预览示例 {"action":"plan","query":"耳机断连"}')
+    if (args.query.length>1000) fail('INVALID_FIELD','query 最多 1000 字符')
+  } else if (args.selection || args.timeline) fail('INVALID_FIELD','selection 和 timeline 仅适用于 plan 或 search')
   if (args.timeline) {
     const {tree,tasks}=args.timeline
-    const valid=id=>typeof id==='string' && /^[\p{L}\p{N}_.:#-]{1,80}$/u.test(id)
-    if (!valid(tree) || !(args.languages ?? langs).every(l=>valid(tasks[l])) || !Object.values(tasks).every(valid)) {
-      fail('INVALID_FIELD','timeline 需要有效的树编号和每个检索语言的任务编号')
-    }
+    validateId(tree,'timeline.tree')
+    requireFields(tasks,args.languages ?? langs,'timeline.tasks.')
+    for (const [lang,id] of Object.entries(tasks)) validateId(id,`timeline.tasks.${lang}`)
   }
+}
+
+function validateId(id,field) {
+  if (!/^[\p{L}\p{N}_.:#-]{1,80}$/u.test(id)) fail('INVALID_FIELD',`${field} 需要 1 到 80 个字母、数字或 _ . : # -`)
 }
 
 const fieldsByAction = {open:['url'],search:['ref','text'],click:['ref'],screenshot:['ref'],cite:['note']}
 
+function pageHint(schema) {
+  const group=schema.properties.lang.enum
+  const example=openCall(group[0],catalog[group[0]][0])
+  return `。本组 lang 仅可用 ${group.join(', ')}。请将 url 换为相关公开网址，示例 ${example}`
+}
+
 export function validatePage(args,schema) {
-  if (args && typeof args==='object' && !Array.isArray(args) && !Object.keys(args).length) {
-    fail('EMPTY_ARGUMENTS','缺少 action 和 lang。打开页面还需要 url')
-  }
+  if (!args || typeof args!=='object' || Array.isArray(args)) fail('INVALID_FIELD',`请传含 action 和 lang 的对象${pageHint(schema)}`)
+  if (!Object.keys(args).length) fail('EMPTY_ARGUMENTS',`缺少 action 和 lang${pageHint(schema)}`)
   validate(args,schema,'community_page')
-  requireFields(args,fieldsByAction[args.action] ?? [])
+  const fields=fieldsByAction[args.action] ?? []
+  requireFields(args,fields,'','。'+fields.map(k=>schema.properties[k].description).join('。'))
 }

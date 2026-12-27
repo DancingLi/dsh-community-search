@@ -23,7 +23,9 @@ const accountControl = /(?:^|\b(?:button|link|menuitem|img|image)\s+)[\s"']*(?:m
 
 export function hasAccountInfo(text) {
   const value=String(text).normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g,'')
-  return email.test(value.replace(/%(?:25)*40|&#(?:0*64|x0*40);|&commat;/gi,'@').replace(/%2e/gi,'.')) || accountMarkers.test(value) || accountControl.test(value)
+    .replace(/%(?:25)*([0-7][\da-f])/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)))
+    .replace(/&#(?:0*64|x0*40);|&commat;/gi,'@').replace(/&#(?:0*46|x0*2e);|&period;/gi,'.')
+  return email.test(value) || accountMarkers.test(value) || accountControl.test(value)
 }
 
 export function cleanLink(input) {

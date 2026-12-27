@@ -60,9 +60,61 @@ test('仅连续空参两次暂停本组，不能再启动浏览器',async()=>{
   assert.equal(commands.length,0)
 })
 
+test('多语首调缺少语言或使用组外语言时，交换和其他语言访问保留未归属错误',async()=>{
+  for (const [args,code] of [
+    [{},'EMPTY_ARGUMENTS'],
+    [{action:'open',url:'https://example.org/private-value'},'MISSING_FIELD'],
+    [{action:'view',lang:'ja'},'UNASSIGNED_LANGUAGE']
+  ]) {
+    const {browser,open,step,snap}=setup({languages:['en','de'],workers:1})
+    await assert.rejects(browser.act(args),{code})
+    await step('exchange')
+    await open()
+    assert.deepEqual([...browser.failures],[[undefined,code]])
+    assert.equal(browser.diagnostics.errors[code],1)
+    assert.doesNotMatch(JSON.stringify(browser.diagnostics),/private-value|example.org/)
+    snap.url='https://computerbase.de/topic'
+    await step('open',{lang:'de',url:snap.url})
+    assert.equal(browser.failures.size,0)
+  }
+})
+
+test('同语引用失败经无关操作报错、成功和跨语引用后仍保留，纠正引用后恢复',async()=>{
+  const {browser,snap,step}=setup({languages:['en','de'],workers:1})
+  const url='https://www.reddit.com/topic'
+  snap.url=url
+  await step('open',{url})
+  await assert.rejects(step('cite',{note:'test',quote:'wrong quote'}),/摘录/)
+  await assert.rejects(step('click',{ref:'@e8'}))
+  await assert.rejects(step('open'),/MISSING_FIELD/)
+  await step('view')
+  await step('exchange')
+  snap.url='https://computerbase.de/topic'
+  await step('open',{lang:'de',url:snap.url})
+  await step('cite',{lang:'de',note:'test'})
+  assert.deepEqual([...browser.failures],[['en','CITE_FAILED']])
+  assert.deepEqual(browser.diagnostics.errors,{CITE_FAILED:1,PAGE_ACTION_FAILED:1,MISSING_FIELD:1})
+  snap.url=url
+  await step('open',{url})
+  await step('cite',{note:'test',quote:'Topic'})
+  assert.equal(browser.failures.size,0)
+})
+
+test('缺失引用字段保留校验码，正常阅读后仍需成功引用',async()=>{
+  const {browser,step,snap}=setup()
+  snap.url='https://www.reddit.com/topic'
+  await step('open',{url:snap.url})
+  await assert.rejects(step('cite'),/MISSING_FIELD/)
+  await step('view')
+  assert.equal(browser.failures.get('en'),'MISSING_FIELD')
+  await step('cite',{note:'test'})
+  assert.equal(browser.failures.size,0)
+})
+
 test('首次打开必须无痕并绑定指定实例，后续步骤只使用已隔离的会话',async()=>{
-  const {browser,commands,open}=setup()
+  const {browser,commands,open,snap}=setup()
   browser.browserId='isolated'
+  snap.browser_instance_id='isolated'
   await open()
   assert.ok(commands[0].includes('--incognito'))
   assert.ok(commands[0].includes('isolated'))
@@ -165,6 +217,247 @@ test('启动结果未知时按本组作用域关闭，不误关其他会话',asy
   await assert.rejects(browser.start(),/timeout/)
   await browser.close()
   assert.deepEqual(calls.at(-1),['close','--scope',browser.scope])
+})
+
+test('无痕启动前取消不执行命令，启动中取消按作用域清理，回执到达时取消按会话清理',async()=>{
+  for (const when of ['before','pending','returned']) {
+    const {browser}=setup()
+    const controller=new AbortController()
+    browser.signal=controller.signal
+    const calls=[]
+    browser.cli=async (args,signal)=>{
+      calls.push(args)
+      if (args[0]==='close') {
+        assert.equal(signal,undefined)
+        return {}
+      }
+      controller.abort()
+      if (when==='pending') signal.throwIfAborted()
+      return {session_id:'mine',browser_instance_id:'demo',incognito:true}
+    }
+    if (when==='before') controller.abort()
+    await assert.rejects(browser.start(),{name:'AbortError'})
+    await browser.close()
+    await browser.close()
+    if (when==='before') assert.deepEqual(calls,[])
+    else assert.deepEqual(calls.slice(1),[['close',...(when==='pending'?['--scope',browser.scope]:['--session','mine'])]])
+  }
+})
+
+test('明确拒绝访问或没有浏览器时不清理空会话，用户中止会通知分派层',async()=>{
+  for (const code of ['INCOGNITO_REQUIRED','BROWSER_DISCONNECTED','BROWSER_CLI_NOT_FOUND','BROWSER_DAEMON_UNAVAILABLE','user_aborted']) {
+    const {browser}=setup()
+    const calls=[]
+    let cancelled=false
+    browser.abort=()=>{cancelled=true}
+    browser.cli=async args=>{
+      calls.push(args)
+      if (args[0]==='session') throw Object.assign(Error(code),{code})
+    }
+    await assert.rejects(browser.start(),{code})
+    await browser.close()
+    assert.equal(cancelled,code==='user_aborted')
+    assert.ok(calls[0].includes('--incognito'))
+    assert.deepEqual(calls.slice(1),code==='user_aborted'?[['close','--scope',browser.scope]]:[])
+  }
+})
+
+test('拒绝畸形会话和实例、不可信无痕标记，只清理本组作用域',async()=>{
+  for (const fields of [
+    {session_id:' '},{session_id:42},{session_id:['other']},{session_id:'--all'},
+    {browser_instance_id:'\t'},{browser_instance_id:{}},{incognito:'false'},{incognito:0},null
+  ]) {
+    const {browser}=setup()
+    const calls=[]
+    browser.cli=async args=>{
+      calls.push(args)
+      if (args[0]==='session') return fields && {session_id:'demo',browser_instance_id:'example',...fields}
+    }
+    await assert.rejects(browser.start(),{code:'INCOGNITO_REQUIRED'})
+    await browser.close()
+    assert.deepEqual(calls.slice(1),[['close','--scope',browser.scope]])
+  }
+})
+
+test('无痕回执拒绝后禁止继续尝试打开页面，运行中禁止再次启动',async()=>{
+  for (const incognito of [true,false]) {
+    const {browser,commands,open,snap}=setup()
+    snap.incognito=incognito
+    snap.browser_instance_id='demo'
+    if (incognito) {
+      await browser.start()
+      await assert.rejects(browser.start())
+    } else {
+      await assert.rejects(browser.start(),{code:'INCOGNITO_REQUIRED'})
+      await assert.rejects(open(),{code:'INCOGNITO_REQUIRED'})
+    }
+    assert.equal(commands.length,1)
+    await browser.close()
+  }
+})
+
+test('浏览器标识为空白或类型错误时不可自动选择实例',async()=>{
+  for (const selector of ['   ','\n','--browser',42]) {
+    const {browser,commands}=setup()
+    browser.browserId=selector
+    await assert.rejects(browser.start(),{code:'INCOGNITO_REQUIRED'})
+    await browser.close()
+    assert.equal(commands.length,0)
+  }
+})
+
+test('指定实例仅接受匹配回执或唯一标签，之后拒绝同会话跨实例读取',async()=>{
+  for (const selector of ['instance-a','isolated','My Profile','instance-b','ambiguous']) {
+    const {browser,snap,commands,open,step}=setup()
+    browser.browserId=selector
+    browser.cli=async (args,signal)=>{
+      commands.push(args)
+      if (args[0]==='browsers') {
+        assert.deepEqual(args,['browsers'])
+        assert.equal(signal,browser.signal)
+        return [
+          {instance_id:'instance-a',label:selector==='My Profile'?'My Profile':'isolated'},
+          {instance_id:'instance-b',label:'ambiguous'},
+          {instance_id:'instance-c',label:'ambiguous'}
+        ]
+      }
+      if (args[0]==='session') return {session_id:snap.session_id,browser_instance_id:'instance-a',incognito:true}
+      return structuredClone(snap)
+    }
+    if (['instance-b','ambiguous'].includes(selector)) {
+      await assert.rejects(browser.start(),{code:'INCOGNITO_REQUIRED'})
+      await browser.close()
+      assert.deepEqual(commands.at(-1),['close','--scope',browser.scope])
+      continue
+    }
+    await browser.start()
+    assert.equal(commands.filter(a=>a[0]==='browsers').length,selector==='instance-a'?0:1)
+    await open()
+    snap.browser_instance_id='instance-b'
+    await assert.rejects(step('view'),/会话/)
+    await assert.rejects(step('cite',{note:'不可使用旧页'}))
+    await browser.close()
+    assert.deepEqual(commands.at(-1),['close','--session',snap.session_id])
+  }
+})
+
+test('首次打开和已启动会话都拒绝非无痕页面，禁止页面内容和引用流出',async()=>{
+  for (const started of [false,true]) {
+    const {browser,open,step,snap,ledger}=setup()
+    snap.browser_instance_id='demo'
+    snap.url='https://www.reddit.com/topic'
+    if (started) await browser.start()
+    snap.incognito=false
+    snap.observation.text='private-page'
+    await assert.rejects(open(),{code:'INCOGNITO_REQUIRED'})
+    await assert.rejects(step('cite',{note:'test'}))
+    assert.equal(ledger.rows.en.pages.size,0)
+    assert.doesNotMatch(JSON.stringify(ledger.report()),/private-page/)
+    await browser.close()
+  }
+})
+
+for (const action of ['open','view']) {
+  for (const mismatch of [{incognito:false},{browser_instance_id:'two'},{session_id:'other'}]) {
+    test(`${action} 回执的 ${Object.keys(mismatch)[0]} 异常时永久停止本组，只关闭原会话`,async()=>{
+      const {browser,commands,step,snap,ledger,locks}=setup()
+      const identity={session_id:'mine',browser_instance_id:'one',incognito:true}
+      let notices=0
+      let invalid=false
+      browser.onIsolationLost=()=>{notices++}
+      browser.abort=()=>assert.fail('不可停止其他组')
+      browser.cli=async args=>{
+        commands.push(args)
+        if (args[0]==='session') return identity
+        if (args[0]==='close') return {}
+        if (invalid) {
+          invalid=false
+          return {...snap,...identity,...mismatch,observation:{text:'private-page'}}
+        }
+        return {...snap,url:args[1],session_id:identity.session_id}
+      }
+      await browser.start()
+      const url='https://www.reddit.com/topic'
+      if (action==='view') await step('open',{url})
+      invalid=true
+      await assert.rejects(step(action,{url}),/会话/)
+      const count=commands.length
+      await assert.rejects(step('open',{url:'https://github.com/topic'}),{code:'INCOGNITO_REQUIRED'})
+      await assert.rejects(step('cite',{note:'旧内容'}),{code:'INCOGNITO_REQUIRED'})
+      await assert.rejects(step('view'),{code:'INCOGNITO_REQUIRED'})
+      await assert.rejects(step('exchange'),{code:'INCOGNITO_REQUIRED'})
+      assert.equal(commands.length,count)
+      assert.equal(browser.isolationLost,true)
+      assert.equal(browser.failures.get('en'),'BROWSER_ISOLATION_LOST')
+      assert.equal(browser.diagnostics.errors.BROWSER_ISOLATION_LOST,1)
+      assert.equal(notices,1)
+      assert.equal(browser.snapshot,undefined)
+      assert.equal(ledger.rows.en.current,undefined)
+      assert.equal(ledger.rows.en.pages.size,action==='view'?1:0)
+      assert.doesNotMatch(JSON.stringify(ledger.report()),/private-page|旧内容/)
+      await browser.close()
+      await browser.close()
+      assert.deepEqual(commands.slice(count),[['close','--session','mine']])
+      assert.equal(locks.size,0)
+    })
+  }
+}
+
+test('本组停止前记录异常语种，保留已有证据与待恢复引用',async()=>{
+  const {browser,step,snap,ledger}=setup({languages:['de','en'],workers:1})
+  const group=new AbortController()
+  browser.signal=group.signal
+  browser.onIsolationLost=()=>{
+    assert.equal(browser.isolationLost,true)
+    assert.equal(browser.failures.get('en'),'BROWSER_ISOLATION_LOST')
+    group.abort()
+  }
+  snap.browser_instance_id='one'
+  await browser.start()
+  snap.url='https://computerbase.de/thread'
+  await step('open',{lang:'de',url:snap.url})
+  await step('cite',{lang:'de',note:'original'})
+  snap.url='https://www.reddit.com/topic'
+  await step('open',{url:snap.url})
+  await assert.rejects(step('cite',{note:'test',quote:'unmatched'}),/摘录/)
+  snap.session_id='other'
+  await assert.rejects(step('view'),{code:'INCOGNITO_REQUIRED'})
+  assert.equal(group.signal.aborted,true)
+  assert.deepEqual([...browser.pendingCitations],['en'])
+  assert.deepEqual([...browser.failures],[['en','BROWSER_ISOLATION_LOST']])
+  assert.equal(ledger.report().coverage.de.state,'evidence')
+  assert.equal(ledger.rows.de.current,undefined)
+  await browser.close()
+})
+
+test('输入回执一旦跨会话则不再按普通不确定操作补读或继续提交',async()=>{
+  const {browser,step,open,snap,commands,cli}=setup()
+  snap.browser_instance_id='one'
+  await browser.start()
+  await open()
+  browser.cli=async args=>{
+    const result=await cli(args)
+    return args[0]==='fill' ? {...result,session_id:'other'} : result
+  }
+  await assert.rejects(step('search',{ref:'@e7',text:'public'}),{code:'INCOGNITO_REQUIRED'})
+  assert.deepEqual(commands.map(c=>c[0]),['session','open','fill'])
+  assert.equal(browser.isolationLost,true)
+  await browser.close()
+  assert.deepEqual(commands.at(-1),['close','--session',snap.session_id])
+})
+
+test('浏览器输出损坏时，诊断只显示操作类别且不暴露页面内容',async()=>{
+  const cli=api.bridge({browserPath:process.execPath})
+  await assert.rejects(cli(['-e',`process.stdout.write('private@example.org')`,'--']),
+    err=>/Browser Skill/.test(err.message) && !err.message.includes('@'))
+})
+
+test('明确的无痕拒绝码和用户中止码不受回显大小写影响',async()=>{
+  const cli=api.bridge({browserPath:process.execPath})
+  for (const [message,code] of [['INCOGNITO_REQUIRED','INCOGNITO_REQUIRED'],['USER_ABORTED','user_aborted']]) {
+    await assert.rejects(cli(['-e',`process.stderr.write('${message} private@example.org');process.exitCode=2`,'--']),
+      err=>err.code===code && !err.message.includes('@'))
+  }
 })
 
 test('区分法语公开正文中的普通叙述与账号控件',async()=>{

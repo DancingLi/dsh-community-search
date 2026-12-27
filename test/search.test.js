@@ -100,6 +100,19 @@ test('未访问、已查无证据、受阻分开统计，敏感链接不能被�
   assert.deepEqual(await run.exchange(0), [])
 })
 
+test('多层编码的邮箱和账号菜单不能通过转述、线索或正文进入报告',async()=>{
+  const ledger=new api.Ledger(plan({languages:['en']}))
+  ledger.visit('en','https://forum.example.org/topic')
+  for (const value of ['fake%2540example%252Eorg','fake&#64;example&#46;org','fake%40%65xample.org','Google%20Account%3A%20Example']) {
+    assert.throws(()=>ledger.record('en',{note:'test',lead:value}),/账号/)
+    assert.throws(()=>ledger.record('en',{note:value}),/账号/)
+    assert.throws(()=>ledger.record('en',{note:'test',relation:'retelling',originalUrl:`https://forum.example.org/${encodeURIComponent(value)}`}),/账号/)
+  }
+  ledger.record('en',{note:'Battery level 40% after 2 hours',lead:'battery'})
+  assert.deepEqual(await ledger.exchange(0),['battery'])
+  assert.doesNotMatch(JSON.stringify(ledger.report()),/fake|Example/)
+})
+
 test('模型不可用或配置缺失时不回退到主模型', async () => {
   assert.ok(api.assertRoute, '缺少委派策略')
   const route = { provider:'test', model:'mini', reasoningEffort:'low' }

@@ -77,6 +77,14 @@ test('无痕权限被拒绝时返回可操作的错误且不携带浏览器回�
     err=>err.code==='INCOGNITO_REQUIRED' && /无痕/.test(err.message) && !err.message.includes('@'))
 })
 
+test('区分后台服务无法自动启动和未连接浏览器，不透传机器信息',async()=>{
+  const cli=api.bridge({browserPath:process.execPath})
+  for(const [message,code] of [['automatic daemon startup failed: cannot start an independent Windows daemon','BROWSER_DAEMON_UNAVAILABLE'],['no_browser','BROWSER_DISCONNECTED']]) {
+    await assert.rejects(cli(['-e',`process.stderr.write('${message} private@example.org');process.exitCode=2`,'--']),
+      err=>err.code===code && !err.message.includes('@'))
+  }
+})
+
 test('权限拒绝时不创建普通会话、不再关闭不存在的会话',async()=>{
   const {browser,open}=setup()
   const commands=[]

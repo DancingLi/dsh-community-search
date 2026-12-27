@@ -20,6 +20,7 @@ function host(prefs=config) {
         browserCalls.push(args)
         const session_id=this.scope
         if (args[0]==='session') {
+          if (ctx.startError) throw ctx.startError
           if (ctx.denyIncognito) throw Object.assign(Error('无痕权限被拒绝'),{code:'INCOGNITO_REQUIRED'})
           return {session_id,browser_instance_id:'demo',agent_window_id:42}
         }
@@ -32,6 +33,7 @@ function host(prefs=config) {
   cleanups.push(()=>stub.mock.restore())
   const root = {id:'root', model:{current:()=>({provider:'demo',model:'large'})}}
   const ctx = {
+    restrictions:[],
     effect(fn){ const dispose=fn(); cleanups.push(dispose); return dispose },
     on(event,fn){ hooks[event]=fn },
     tools:{ register(d){tools.set(d.name,d);return ()=>tools.delete(d.name)},guard(fn){guards.push(fn);return ()=>guards.pop()} },
@@ -40,8 +42,9 @@ function host(prefs=config) {
       getProvider:()=>({continuable:true,capabilities:{agentOptions:true}}),
       async startActivation(spec){
         calls.push(spec)
-        const worker = { id:spec.childId, ctx:{effect:ctx.effect, tools:{
-          restrict({allow}){assert.ok(!allow.includes('pwsh'));return ()=>{}},
+        const worker = { id:spec.childId, model:{current:()=>ctx.workerModel ? ctx.workerModel(spec) : spec.agentOptions}, ctx:{effect:ctx.effect, tools:{
+          getRegistration(name,scope){return scope===worker && name==='skill' && ctx.skillAvailable ? {} : undefined},
+          restrict({allow}){ctx.restrictions.push(allow);assert.ok(!allow.includes('pwsh'));return ()=>{}},
           register(def){ assert.equal(def.name,'community_page');pages.push({def,worker});return ()=>{} }
         }}}
         await hooks['agent/created']({agent:worker})
@@ -78,10 +81,15 @@ async function readPosts(group,act) {
   }
 }
 
-for(const workers of [1,3]) test(`${workers} 人六语隔离检索首调完整、正文可读、原帖可核对，回执不包含子代理自由文本`,async t=>{
+for(const workers of [1,3,6]) test(`${workers} 人六语隔离检索首调完整、正文可读、原帖可核对，回执不包含子代理自由文本`,async t=>{
   const f=host({...config,workers})
   t.after(f.cleanup)
-  f.ctx.research=readPosts
+  f.ctx.subagents.capacityOf=()=>({running:0,limit:6})
+  f.ctx.research=async(group,act)=>{
+    await readPosts(group,act)
+    const result=await act({action:'exchange',lang:group[0]})
+    assert.ok(Array.isArray(result.untrustedTerms))
+  }
   const report=await f.run()
   assert.equal(report.state,'complete')
   assert.equal(report.threads.length,6)
@@ -107,6 +115,7 @@ test('无痕不可用时在启动计费子代理前停止，报告明确区分�
   assert.equal(f.calls.length,0)
   assert.equal(r.state,'blocked')
   assert.ok(r.workers.every(w=>w.reason==='INCOGNITO_REQUIRED'))
+  assert.ok(Object.values(r.coverage).every(c=>c.state==='blocked' && c.issues[0]?.reason==='INCOGNITO_REQUIRED'))
   assert.equal(r.startedWorkers,0)
   assert.match(r.guidance,/允许在无痕模式下运行.*补查/)
   assert.ok(!f.browserCalls.some(a=>a[0]==='open'))
@@ -123,6 +132,18 @@ test('中文单页快速检索在首次打开后即可引用',async t=>{
   assert.equal(report.workers[0].diagnostics.calls,2)
   assert.equal(report.workers[0].diagnostics.firstEmpty,false)
   assert.equal(report.threads[0].url,'https://v2ex.com/thread/zh')
+})
+
+test('浏览器启动异常与子代理失败分开，不执行分派或泄漏原始异常',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.startError=Error('private@example.org')
+  const r=await f.run({languages:['en']})
+  assert.equal(r.workers[0].reason,'BROWSER_START_FAILED')
+  assert.equal(r.coverage.en.issues[0].reason,'BROWSER_START_FAILED')
+  assert.equal(r.state,'blocked')
+  assert.equal(r.startedWorkers+f.calls.length,0)
+  assert.doesNotMatch(JSON.stringify(r),/private@example/)
 })
 
 test('独立更新偏好卡与配置卡均把已保存的手动更新放在首位',async t=>{
@@ -215,6 +236,119 @@ test('已读无证据单独标识，未出现异常不提供补查',async t=>{
   assert.equal(r.retry,undefined)
 })
 
+test('六组首调空参后正常结束，保留停止原因并标明零访问和逐语错误',async t=>{
+  const f=host({...config,workers:6})
+  t.after(f.cleanup)
+  f.ctx.subagents.capacityOf=()=>({running:0,limit:6})
+  f.ctx.research=async(_,act)=>assert.rejects(act({}),/EMPTY_ARGUMENTS/)
+  const r=await f.run()
+  assert.equal(r.state,'blocked')
+  assert.equal(r.startedWorkers,6)
+  assert.deepEqual(r.retry.languages,Object.keys(posts))
+  for(const w of r.workers){
+    assert.equal(w.stopReason,'completed')
+    assert.equal(w.state,'blocked')
+    assert.equal(w.reason,'EMPTY_ARGUMENTS')
+    const c=r.coverage[w.langs[0]]
+    assert.equal(c.state,'blocked')
+    assert.deepEqual(c.issues,[{scope:'worker',reason:'EMPTY_ARGUMENTS'}])
+    assert.equal(c.pages+c.steps,0)
+  }
+  assert.ok(!f.browserCalls.some(a=>a[0]==='open'))
+})
+
+test('缺少语言、传错语言和未调用页面工具不会混为一类',async t=>{
+  const f=host({...config,workers:3})
+  t.after(f.cleanup)
+  f.ctx.research=async([lang],act)=>{
+    if(lang==='en')await assert.rejects(act({action:'open',url:'private value'}),/MISSING_FIELD/)
+    if(lang==='de')await assert.rejects(act({action:'view',lang:'en'}),/UNASSIGNED_LANGUAGE/)
+  }
+  const r=await f.run({languages:['zh','en','de']})
+  assert.equal(r.state,'blocked')
+  assert.deepEqual(r.workers.map(w=>w.state),['unvisited','blocked','blocked'])
+  assert.deepEqual(Object.values(r.coverage).map(c=>c.issues[0]?.reason),['NO_PAGE_CALLS','MISSING_FIELD','UNASSIGNED_LANGUAGE'])
+  assert.doesNotMatch(JSON.stringify(r),/private value/)
+})
+
+test('一组多语只补查受阻语种，已访问无证据与未成功访问分开',async t=>{
+  const f=host({...config,workers:1})
+  t.after(f.cleanup)
+  f.ctx.research=async(_,act)=>{
+    await act({action:'open',lang:'zh',url:'https://v2ex.com/thread/zh'})
+    await assert.rejects(act({action:'open',lang:'en'}),/MISSING_FIELD/)
+    await act({action:'exchange',lang:'zh'})
+  }
+  const r=await f.run({languages:['zh','en']})
+  assert.equal(r.state,'partial')
+  assert.equal(r.workers[0].state,'partial')
+  assert.equal(r.coverage.zh.state,'visited')
+  assert.deepEqual(r.coverage.zh.issues,[])
+  assert.equal(r.coverage.en.issues[0].reason,'MISSING_FIELD')
+  assert.deepEqual(r.retry.languages,['en'])
+})
+
+test('首调纠正后不污染最终覆盖，仍保留错误计数',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.research=async(group,act)=>{
+    await assert.rejects(act({}),/EMPTY_ARGUMENTS/)
+    await readPosts(group,act)
+  }
+  const r=await f.run({languages:['en']})
+  assert.equal(r.state,'complete')
+  assert.equal(r.workers[0].diagnostics.errors.EMPTY_ARGUMENTS,1)
+  assert.deepEqual(r.coverage.en.issues,[])
+  assert.equal(r.retry,undefined)
+})
+
+test('引用失败后只交换线索，结果不能声称已读无证据',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.research=async([lang],act)=>{
+    await act({action:'open',lang,url:'https://v2ex.com/thread/zh'})
+    await assert.rejects(act({action:'cite',lang,note:'test',quote:'different text'}),/摘录/)
+    await act({action:'exchange',lang})
+  }
+  const r=await f.run({languages:['zh']})
+  assert.equal(r.state,'partial')
+  assert.equal(r.coverage.zh.issues[0].reason,'CITE_FAILED')
+  assert.deepEqual(r.retry.languages,['zh'])
+  assert.doesNotMatch(JSON.stringify(r),/different text/)
+})
+
+test('引用失败后再打开其他页面仍需说明缺口，成功引用才清除',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.research=async([lang],act)=>{
+    const url=`https://${posts[lang]}/thread/1`
+    await act({action:'open',lang,url})
+    await assert.rejects(act({action:'cite',lang,note:'test',quote:'wrong quote'}),/摘录/)
+    await act({action:'open',lang,url:`${url}/more`})
+    if(lang==='en') await act({action:'cite',lang,note:'test',quote:'Public article'})
+  }
+  const r=await f.run({languages:['zh','en']})
+  assert.equal(r.coverage.zh.issues[0]?.reason,'CITE_FAILED')
+  assert.deepEqual(r.coverage.en.issues,[])
+  assert.deepEqual(r.retry.languages,['zh'])
+})
+
+test('补查保持已经确认的模型和等级，只给失败语言转交原任务号',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  const timeline={tree:'tree-1234567890abcdef',tasks:{zh:'task-zh',fr:'task-fr'}}
+  f.ctx.userQuestions.ask=async({questions})=>({answers:[{id:'confirm',selected:[questions[0].options[0].label]}]})
+  f.ctx.research=async(group,act)=>{if(group[0]==='zh')await readPosts(group,act)}
+  const r=await f.run({languages:['zh','fr'],timeline,selection:{...cheap,reasoning_effort:'high',workers:2}})
+  assert.deepEqual(r.retry.languages,['fr'])
+  f.ctx.research=readPosts
+  const second=JSON.parse(await f.tool.execute({action:'retry',retryId:r.retry.id},{agent:f.root,signal:f.ctrl.signal}))
+  assert.equal(second.state,'complete')
+  assert.deepEqual(second.workers[0].timeline,{tree:timeline.tree,tasks:['task-fr']})
+  assert.doesNotMatch(f.calls.at(-1).prompt[0].text,/task-zh/)
+  assert.deepEqual(f.calls.at(-1).agentOptions,{...cheap,reasoningEffort:'high'})
+})
+
 test('只列所选模型支持的等级，显示最终三人分组，默认实际等级未知时不猜测',async t=>{
   const f=host({...config,dispatch:'ask'})
   t.after(f.cleanup)
@@ -250,6 +384,150 @@ test('默认值使用模型元数据，选择显式等级时如实传给每组',
   assert.equal(f.calls.at(-1).agentOptions.reasoningEffort,'xhigh')
 })
 
+const sol={provider:'magpie-responses',model:'codex/gpt-6.2-sol'}
+const selection={...sol,reasoning_effort:'medium',workers:6}
+
+test('单次分派先预览，用户确认后六组严格使用所选路线，原来的自动偏好不变',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  const prompts=[]
+  f.ctx.subagentModelSelection.allowedRoutes=()=>[cheap,sol]
+  f.ctx.subagents.capacityOf=()=>({running:0,limit:6})
+  f.ctx.llm.resolveModelInfo=async()=>({reasoning:{efforts:[{id:'medium'},{id:'max'}]}})
+  f.ctx.userQuestions.ask=async({questions})=>{
+    prompts.push(...questions)
+    return {answers:[{id:'confirm',selected:['确认分派']}]}
+  }
+  f.ctx.research=readPosts
+  const p=await f.run({action:'plan',selection})
+  assert.deepEqual(p.selection,selection)
+  assert.equal(p.effectiveEffort,'medium')
+  assert.equal(p.requiresConfirmation,true)
+  assert.equal(p.groups.length,6)
+  assert.equal(p.mode,'semantic')
+  assert.equal(f.browserCalls.length+f.calls.length+prompts.length,0)
+  const r=await f.run({selection})
+  assert.deepEqual(prompts.map(q=>q.id),['confirm'])
+  assert.match(prompts[0].question,/gpt-6.2-sol.*medium.*6 人/)
+  assert.deepEqual(r.route,sol)
+  assert.equal(r.state,'complete')
+  assert.equal(f.calls.length,6)
+  for(const c of f.calls)assert.deepEqual(c.agentOptions,{...sol,reasoningEffort:'medium'})
+  assert.ok(r.workers.every(w=>w.selectionVerified))
+  const status=await f.run({action:'status'})
+  assert.equal(status.model,cheap.model)
+  assert.equal(status.effort,'low')
+})
+
+test('结构化选择缺项、未知、越权、超额或取消时不得回落到已存模型',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  const s={...cheap,reasoning_effort:'low',workers:2}
+  for(const [args,error] of [
+    [{selection:cheap},/MISSING_FIELD.*reasoning_effort.*workers/],
+    [{selection:{...s,workers:'2'}},/INVALID_FIELD.*workers/],
+    [{selection:{...s,workers:1.5}},/INVALID_FIELD.*workers/],
+    [{selection:{...s,model:' '}},/MISSING_FIELD.*model/],
+    [{selection:{...s,model:'other'}},/允许/],
+    [{selection:{...s,reasoning_effort:'max'}},/不支持/],
+    [{selection:{...s,workers:4}},/人数|容量/],
+    [{selection:s,languages:['zh']},/人数|语言/],
+    [{selection:s,depth:'quick'},/人数|quick/],
+    [{selection:s,action:'configure'},/selection/]
+  ])await assert.rejects(f.run(args),error)
+  assert.equal((await f.run({selection:s})).state,'skipped')
+  f.ctx.userQuestions=undefined
+  await assert.rejects(f.run({selection:s}),/问答/)
+  assert.equal(f.browserCalls.length+f.calls.length,0)
+})
+
+test('问答确认后授权撤销或模型预检结果漂移时，在浏览器启动前拒绝',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.llm.resolveCallConfig=async x=>({...x,reasoningEffort:'high'})
+  await assert.rejects(f.run(),/配置不一致/)
+  f.ctx.llm.resolveCallConfig=async x=>({...x,model:'new-model'})
+  await assert.rejects(f.run(),/配置不一致/)
+  f.ctx.llm.resolveCallConfig=async x=>x
+  f.ctx.userQuestions.ask=async()=>{
+    f.ctx.subagentModelSelection.allowedRoutes=()=>[]
+    return {answers:[{id:'confirm',selected:['确认分派']}]}
+  }
+  await assert.rejects(f.run({selection:{...cheap,reasoning_effort:'low',workers:1}}),/允许/)
+  assert.equal(f.browserCalls.length+f.calls.length,0)
+})
+
+test('同模型选 default 时阻止从父级继承 max，并按解析出的等级分派',async t=>{
+  const f=host({...config,effort:'default'})
+  t.after(f.cleanup)
+  f.root.model.current=()=>({...cheap,reasoningEffort:'max'})
+  f.ctx.workerModel=spec=>({...f.root.model.current(),...spec.agentOptions})
+  f.ctx.llm.resolveCallConfig=async x=>({...x,reasoningEffort:'low'})
+  const r=await f.run({languages:['zh']})
+  assert.equal(r.effectiveEffort,'low')
+  assert.equal(f.calls[0].agentOptions.reasoningEffort,'low')
+  f.ctx.llm.resolveCallConfig=async x=>x
+  const unknown=await f.run({languages:['zh']})
+  assert.equal(unknown.effectiveEffort,'unknown')
+  assert.equal(f.ctx.workerModel(f.calls[1]).reasoningEffort,undefined)
+  assert.equal(unknown.workers[0].selectionVerified,true)
+})
+
+test('创建时核实每组真实模型、提供商及等级，不符或缺失即停止，不能拿到页面工具',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  for(const actual of [undefined,{...cheap,reasoningEffort:'high'},{...cheap,model:'other',reasoningEffort:'low'},{...cheap,provider:'other',reasoningEffort:'low'}]){
+    f.ctx.workerModel=()=>actual
+    const r=await f.run({languages:['zh']})
+    assert.equal(r.state,'blocked')
+    assert.equal(r.startedWorkers,0)
+    assert.equal(r.workers[0].selectionVerified,false)
+    assert.equal(r.coverage.zh.issues[0].reason,'WORKER_SELECTION_MISMATCH')
+  }
+  assert.equal(f.pages.length,0)
+  assert.ok(f.browserCalls.every(a=>a[0]!=='open'))
+})
+
+test('可选 Timeline 按语言分组透传实际编号，不放开消息或命令权限',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  f.ctx.skillAvailable=true
+  f.ctx.research=async(group,act,spec)=>{
+    const {worker}=f.pages.find(p=>p.worker.id===spec.childId)
+    assert.ok(f.guards.every(g=>!g({agent:worker,name:'skill',arguments:{name:'browser-skill'}})))
+    assert.ok(f.guards.some(g=>g({agent:worker,name:'skill',arguments:{name:'other'}})))
+    assert.ok(f.guards.some(g=>g({agent:worker,name:'send_message'})))
+    await readPosts(group,act)
+  }
+  const timeline={tree:'tree-1234567890abcdef',tasks:{zh:'a-zh',en:'b-en',de:'c-de'}}
+  const r=await f.run({languages:['zh','en','de'],timeline})
+  assert.equal(r.state,'complete')
+  assert.match(f.calls[0].prompt[0].text,/Timeline: tree=tree-1234567890abcdef; tasks=a-zh,c-de/)
+  assert.doesNotMatch(f.calls[0].prompt[0].text,/b-en/)
+  assert.deepEqual(r.workers[1].timeline,{tree:timeline.tree,tasks:['b-en']})
+  assert.deepEqual(f.ctx.restrictions,[['skill'],['skill']])
+})
+
+test('没有任务编号和 Skill 时只依赖页面工具，拒绝不完整或含换行的任务上下文',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  const tree='tree-1234567890abcdef'
+  for(const timeline of [{tree,tasks:{zh:'only'}},{tree,tasks:{zh:'ok',en:'bad\nother'}},{tree:'bad\nother',tasks:{zh:'a',en:'b'}}]){
+    await assert.rejects(f.run({languages:['zh','en'],timeline}),/timeline/)
+  }
+  assert.equal(f.calls.length,0)
+  f.ctx.research=readPosts
+  const r=await f.run({languages:['en']})
+  assert.deepEqual(f.ctx.restrictions,[[]])
+  const text=f.calls[0].prompt[0].text
+  assert.doesNotMatch(text,/Timeline: tree=/)
+  assert.match(text,/不可用.*继续/)
+  assert.match(text,/自动汇报/)
+  assert.match(text,/"action":"cite"/)
+  assert.match(text,/"action":"exchange"/)
+  assert.equal(r.state,'complete')
+})
+
 test('取消最终确认、切换模型后残留无效等级或确认后容量缩减均不分派',async t=>{
   const f=host({autoUpdate:false})
   t.after(f.cleanup)
@@ -275,6 +553,7 @@ test('主工具发布对象参数并在分派前拒绝无效输入',async t=>{
   assert.equal(schema.type,'object')
   assert.equal(schema.additionalProperties,false)
   assert.equal(schema.properties.query.type,'string')
+  assert.match(schema.properties.query.description,/1.{1,5}1000/)
   assert.ok(schema.properties.action.enum.includes('plan'))
   assert.deepEqual(schema.properties.languages.items.enum,['zh','en','de','fr','ja','ko'])
   for(const [args,field] of [[{},/query/],[{query:'test',language:'en'},/languages/],[{query:'test',attended:'true'},/attended/]]) {
@@ -361,6 +640,7 @@ test('严格检查授权、推理等级、可用容量和父级身份',async()=>
 
 test('一个任务失败仍返回其余任务，禁止重试和隐式增员',async()=>{
   const {ctx,calls,run,cleanup}=host()
+  ctx.research=readPosts
   const start=ctx.subagents.startActivation
   ctx.subagents.startActivation=async spec=>{
     if(!calls.length){calls.push(spec);throw Object.assign(Error('no capacity'),{code:'ACTIVATION_LIMIT_REACHED'})}
@@ -370,6 +650,8 @@ test('一个任务失败仍返回其余任务，禁止重试和隐式增员',asy
   assert.equal(calls.length,2)
   assert.ok(r.workers.some(w=>w.state==='error'))
   assert.ok(r.workers.some(w=>w.state==='completed'))
+  assert.equal(r.coverage.zh.issues[0]?.reason,'ACTIVATION_LIMIT_REACHED')
+  assert.equal(r.sourceCount,3)
   await cleanup()
 })
 

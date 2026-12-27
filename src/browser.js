@@ -41,12 +41,18 @@ export function bridge(config = {}) {
       stdout = result.stdout
     } catch (err) {
       signal?.throwIfAborted()
-      if (err.code === 'ENOENT') throw Error('找不到 Browser Skill 的 bsk，请检查安装目录或配置 browserPath')
+      if (err.code === 'ENOENT') throw Object.assign(Error('找不到 Browser Skill 的 bsk，请检查安装目录或配置 browserPath'),{code:'BROWSER_CLI_NOT_FOUND'})
       const message=String(err.stderr)+String(err.stdout)
       if (/incognito access is disabled|allow in incognito|incognito_(?:disabled|not_allowed)|incognito (?:is )?not supported/i.test(message)) {
         throw Object.assign(Error('Browser Skill 需要扩展的无痕访问权限。未使用普通窗口，请在扩展详情检查“允许在无痕模式下运行”。'),{code:'INCOGNITO_REQUIRED'})
       }
-      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|no_browser|browser_disconnected|not_found/i.exec(message)?.[0]
+      if (/automatic daemon startup failed|cannot start an independent Windows daemon/i.test(message)) {
+        throw Object.assign(Error('Browser Skill 后台服务启动失败，请检查 bsk status'),{code:'BROWSER_DAEMON_UNAVAILABLE'})
+      }
+      if (/no_browser|browser_disconnected/i.test(message)) {
+        throw Object.assign(Error('Browser Skill 未连接浏览器，请检查 bsk browsers'),{code:'BROWSER_DISCONNECTED'})
+      }
+      const code = /user_aborted|help_disabled|dialog_pending|control_revoked|timed_out|timeout|not_found/i.exec(message)?.[0]
       throw Error(`Browser Skill ${args[0]}: ${code || 'operation failed'}`)
     }
     return stdout.trim() ? JSON.parse(stdout) : {}
@@ -89,6 +95,7 @@ export class Browser {
     this.langs = ledger.plan.groups[idx]
     this.parameters = pageParameters(this.langs)
     this.diagnostics = {calls:0,emptyCalls:0,errors:{},paused:false}
+    this.failures = new Map()
     this.consecutiveEmpty = 0
     this.scope = `cs-${randomUUID()}`
     this.unavailable = new Set()
@@ -100,7 +107,7 @@ export class Browser {
     try {
       info=await this.invoke(['session','start','--incognito','--no-focus',...profile],false)
     } catch (err) {
-      this.started=err.code!=='INCOGNITO_REQUIRED'
+      this.started=!['INCOGNITO_REQUIRED','BROWSER_CLI_NOT_FOUND','BROWSER_DAEMON_UNAVAILABLE'].includes(err.code)
       throw err
     }
     this.started=true
@@ -232,16 +239,31 @@ export class Browser {
     const ownerSignal=this.signal
     if (stepSignal) this.signal=ownerSignal ? AbortSignal.any([ownerSignal,stepSignal]) : stepSignal
     this.running = true
+    const lang=this.langs.includes(a?.lang) ? a.lang : undefined
+    let validated=false
     try {
       this.signal?.throwIfAborted()
-      return await this.perform(a)
+      this.validate(a)
+      validated=true
+      const result=await this.perform(a)
+      if (a.action!=='exchange') {
+        this.failures.delete(undefined)
+        if (a.action==='cite' || this.failures.get(lang)!=='CITE_FAILED') this.failures.delete(lang)
+      }
+      return result
     } catch (err) {
+      if (!this.diagnostics.paused && !this.signal?.aborted) {
+        const code=validated ? (a.action==='cite'?'CITE_FAILED':'PAGE_ACTION_FAILED') : err.code
+        const errors=this.diagnostics.errors
+        errors[code]=(errors[code] ?? 0)+1
+        this.failures.set(lang,code)
+      }
       if (/user_aborted/.test(err.message)) this.abort?.()
       throw err
     } finally { this.running = false;this.signal=ownerSignal }
   }
 
-  async perform(a) {
+  validate(a) {
     const stats=this.diagnostics
     if (stats.paused) throw Error('GROUP_PAUSED 本组已暂停，请停止调用')
     stats.calls++
@@ -254,12 +276,12 @@ export class Browser {
       this.consecutiveEmpty=0
     } catch (error) {
       const code=error.code
-      stats.errors[code]=(stats.errors[code] ?? 0)+1
       if (code!=='EMPTY_ARGUMENTS') this.consecutiveEmpty=0
       else {
         if (stats.calls===1) stats.firstEmpty=true
         stats.emptyCalls++
         if (++this.consecutiveEmpty===2) {
+          stats.errors.EMPTY_ARGUMENTS=stats.emptyCalls
           stats.paused=true
           this.onPause?.()
           throw Error('GROUP_PAUSED 连续两次空参数，缺少 action 和 lang，本组已暂停')
@@ -267,6 +289,9 @@ export class Browser {
       }
       throw error
     }
+  }
+
+  async perform(a) {
     const { action, lang, ref, text } = a
     const row = this.ledger.rows[lang]
     const limits = this.ledger.plan.limits

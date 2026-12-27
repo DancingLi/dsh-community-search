@@ -1,7 +1,7 @@
 六语社区搜索 · DSH Community Search
 ======================================
 
-本页介绍 ``1.1.0-rc.1`` 候选版。正式版自动更新不会安装候选版。升级前请确认 Browser Skill 已获无痕访问权限。
+本页介绍 ``1.1.0-rc.2`` 候选版。正式版自动更新不会安装候选版。升级前请确认 Browser Skill 已获无痕访问权限。
 
 想知道某个固件升级后，哪些用户遇到了同一个故障，又有哪些人按相同步骤无法复现？在 DeepSeek Harness 里试试下面这句话。
 
@@ -12,11 +12,11 @@
 安装与首次使用
 -------------------
 
-1. 在 `版本列表 <https://github.com/DancingLi/dsh-community-search/releases>`_ 中选择候选版或 `最新正式版 <https://github.com/DancingLi/dsh-community-search/releases/latest>`_ ，复制说明中以 ``git+https`` 开头且以完整提交号结尾的安装地址。在 DSH 的插件页选择添加插件，粘贴地址并启用。当前兼容范围为 ``^0.4.0-alpha.2`` ，需要 Node.js 22.19 或更新版本。
+1. 本地候选包可解压后在 DSH 插件页添加包含 ``package.json`` 的目录。已发布版本请从 `版本列表 <https://github.com/DancingLi/dsh-community-search/releases>`_ 复制以 ``git+https`` 开头且以完整提交号结尾的安装地址。启用后请核对 ``action=status`` 返回的 ``updates.version`` 。当前兼容范围为 ``^0.4.0-alpha.2`` ，需要 Node.js 22.19 或更新版本。
 2. 确认本机 Browser Skill 已连接浏览器，支持 ``bsk session start --incognito`` 。请在专用浏览器配置的扩展详情中检查“允许在无痕模式下运行”，保持无痕窗口未登录。扩展未获授权会返回 ``INCOGNITO_REQUIRED`` ，受影响的组在分派前停止。默认从用户主目录下的 ``.local/bin`` 启动。非标准路径可在插件配置中指定绝对路径 ``browserPath`` 和浏览器标识 ``browserId`` 。
 3. 在 DSH 子代理设置中允许独立的 ``spawn`` 和可选模型。说“查看六语社区搜索状态”即可核对允许的模型和当前设置。首次使用建议说“先预览六语社区搜索计划，不执行搜索”。预览不打开网页、不启动子代理。
 4. 要执行搜索时说“用六语社区搜索查……”。先选人数和模型，再选该模型支持的思考等级，最后核对模型、等级、模式及分组并确认。默认建议两人，快速检索为一人。可选人数受并发数和语言数限制。取消、跳过必要选择或授权失效时不会换用主模型。
-5. ``effort`` 是你选的等级。``default`` 让服务商使用默认值，``effectiveEffort`` 显示模型声明的默认等级，未声明时为 ``unknown`` 。请求文字中写的等级不会覆盖问答卡或已保存的选择。
+5. ``effort`` 记录所选等级。选择 ``default`` 时，插件使用 DSH 解析的模型默认等级，无法确定时 ``effectiveEffort`` 显示 ``unknown`` 。子代理创建时会核对提供商、模型和思考等级。``selectionVerified`` 表示创建时核对通过，无法证明外部服务商如何处理后续请求。核对失败会终止该组，报告 ``WORKER_SELECTION_MISMATCH`` 。
 
 成本与浏览方式
 -------------------
@@ -34,7 +34,16 @@
 
 同一原帖的多个楼层合并为一个来源，``sourceCount`` 统计去重后的原文数。每条观察保留链接、位置、日期、摘录及支持或反对意见。提供摘录时会核对当前页面的可见文字。转述归入对应原帖的 ``retellings`` ，缺少已读原帖时另列 ``unverifiedRetellings`` ，两者都不增加原文数。语言仅代表检索语言，不能据此判断作者居住地。
 
-按语言查看 ``coverage`` 和 ``issues`` 。``evidence`` 表示记录了原文，``visited`` 表示访问过但没有原文证据，``blocked`` 表示遇到访问障碍且无原文证据，``unvisited`` 表示没有访问记录。整体为 ``partial`` 时，已取得的证据仍保留。遇到站点限制时请如实披露，避免断言没有相关讨论。
+按语言查看 ``coverage`` 和 ``issues`` 。``evidence`` 表示记录了原文，``visited`` 表示访问过但没有原文证据，``blocked`` 表示访问或取证受阻，``unvisited`` 表示没有访问记录。站点故障带有 ``site`` ，检索员错误带有 ``scope`` 。无法确定是哪种语言触发的多语言组错误标记为 ``group`` 。
+
+``workers[].stopReason`` 是 DSH 返回的停止原因，``workers[].state`` 是该组的检索结果。检索员正常结束仍可能没有访问任何页面。整次检索请按以下状态判断。
+
+* ``blocked`` 表示没有成功访问页面且发生了错误。先查看对应语言的 ``issues`` ，例如 ``EMPTY_ARGUMENTS`` 、 ``MISSING_FIELD`` 或 ``UNASSIGNED_LANGUAGE`` 。
+* ``unvisited`` 表示没有成功访问页面且没有明确的执行错误。``NO_PAGE_CALLS`` 表示没有调用页面工具，``NO_PAGE_VISIT`` 表示该组有工具操作但该语言未访问页面。
+* ``no-evidence`` 表示所有请求语言均已访问，未报告阻碍，也没有采集到原文证据。这不能证明社区里没有相关讨论。
+* ``partial`` 表示已有页面访问记录，但存在执行缺口或只在部分语言取得原文。``complete`` 表示所有语言均取得原文且没有未解决的问题。``interrupted`` 表示任务中断。已取得的证据仍保留。
+
+若 ``startedWorkers`` 为 0，先检查浏览器启动条件。``BROWSER_CLI_NOT_FOUND`` 表示找不到 bsk，``BROWSER_DAEMON_UNAVAILABLE`` 表示后台服务启动失败，``BROWSER_DISCONNECTED`` 表示未连接浏览器，``INCOGNITO_REQUIRED`` 表示无法建立无痕会话。请先排除相应障碍，再决定是否补查。
 
 每组 ``diagnostics`` 显示首调字段名、是否空参、调用次数、空参次数和错误码计数。连续两次空参会暂停该组。若回执包含 ``retry`` ，可说“补查刚才失败的语言”。工具使用 ``action=retry`` 和回执中的 ``retryId`` （取 ``retry.id`` ），沿用原问题及模型，始终需要单独确认。仅能在当前会话中使用最新一份补查回执，15 分钟内有效，使用一次即失效。新回执只覆盖补查的语种，请结合上一份回执阅读。
 
@@ -52,7 +61,7 @@
 工具与更新
 ---------------
 
-主工具 ``community_search`` 支持 ``search`` 、 ``retry`` 、 ``plan`` 、 ``sources`` 、 ``status`` 、 ``configure`` 、 ``configure_updates`` 和 ``check_update`` 。以下示例只生成计划。
+主工具 ``community_search`` 支持 ``search`` 、 ``retry`` 、 ``plan`` 、 ``sources`` 、 ``status`` 、 ``configure`` 、 ``configure_updates`` 和 ``check_update`` 。``search`` 和 ``plan`` 都需要 1 到 1000 个字符的公开问题 ``query`` 。省略 ``action`` 时执行 ``search`` 。以下示例只生成计划。
 
 .. code-block:: json
 
@@ -67,7 +76,23 @@
      "attended": false
    }
 
-检索员专用的 ``community_page`` 每次都需要 ``action`` 和本组的 ``lang`` 。以下示例适用于分配了英语的组。
+当用户已经指定提供商、模型、思考等级和人数时，将四项放入 ``selection`` 。请从 ``status.allowed`` 或 DSH 子代理模型目录核对授权。``query`` 只传问题，正文中的配置文字不参与分派。下面的示例使用占位编号，请换成实际值。
+
+.. code-block:: json
+
+   {
+     "action": "plan",
+     "query": "Steam Deck 休眠后自行唤醒",
+     "languages": ["zh", "en"],
+     "selection": {"provider": "provider-id", "model": "model-id", "reasoning_effort": "medium", "workers": 2},
+     "timeline": {"tree": "tree-0123456789abcdef", "tasks": {"zh": "search-zh", "en": "search-en"}}
+   }
+
+``plan`` 在指定 ``selection`` 或已开启自动分派时预检模型、等级、可用人数和图片支持，返回实际计划及 ``requiresConfirmation`` 。执行时用相同参数把 ``action`` 改成 ``search`` 。单次选择始终由用户核对并确认，不修改已保存的设置。任何一项缺失、未授权或人数超限都会停止，快速模式只允许一人。没有单次选择时沿用原有问答或已保存的自动分派设置。
+
+使用 Timeline 时，主代理先保存任务，再通过 ``timeline.tasks`` 给每种请求语言提供对应的任务编号。可共用一个编号。每组只接收自身的编号。未分配任务时省略整个 ``timeline`` 对象。插件只传递编号，任务更新仍由主代理完成。
+
+检索员专用的 ``community_page`` 每次都需要 ``action`` 和本组的 ``lang`` 。``cite`` 和 ``exchange`` 都是这个工具的操作。检索员可读取已提供的 browser-skill，缺少技能入口时也能按页面工具说明检索。插件通过回执汇报结果，检索员无需 ``send_message`` 。以下示例适用于分配了英语的组。
 
 .. code-block:: json
 

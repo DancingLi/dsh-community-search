@@ -705,6 +705,43 @@ test('网页加载超时的回执保留错误码，忽略网页地址和错误�
   await assert.rejects(cli(['-e',`process.stderr.write(JSON.stringify({code:'timeout',message:'private site'}));process.exitCode=4`,'--']),/^Error: Browser Skill -e: timeout$/)
 })
 
+test('六语错误提示与空页不会进入引用，原会话重新观察到正文才能恢复',async()=>{
+  for(const label of ['页面加载失败，请刷新重试','Something went wrong while trying to load the full version of this site.',
+    'Beim Laden der vollständigen Version dieser Website ist ein Fehler aufgetreten.',
+    'Une erreur est survenue lors du chargement de la version complète de ce site.',
+    'ページの読み込みに失敗しました。','페이지를 불러오지 못했습니다.','   ','Loading…','404 Not Found']) {
+    const {snap,step,ledger,commands}=setup()
+    snap.url='https://www.reddit.com/r/test/comments/sample'
+    snap.observation.text=label
+    const result=await step('open',{url:snap.url})
+    assert.equal(result.blocked,'load-error',label)
+    assert.equal(result.untrustedPage,undefined)
+    assert.equal(ledger.report().coverage.en.state,'blocked')
+    assert.equal(ledger.report().coverage.en.pages,0)
+    await assert.rejects(step('cite',{note:'page failure'}))
+    snap.observation.text='Visible discussion from the original author.'
+    assert.equal((await step('view')).untrustedPage,snap.observation.text)
+    await step('cite',{note:'discussion',quote:'Visible discussion'})
+    assert.equal(ledger.report().coverage.en.state,'evidence')
+    assert.deepEqual(ledger.report().coverage.en.issues,[])
+    assert.deepEqual(commands.map(cmd=>cmd[0]),['open','sync'])
+  }
+})
+
+test('保留正常长帖中的正文并拒绝错误横幅，账号告警优先于加载故障',async()=>{
+  const label='Une erreur est survenue lors du chargement de la version complète de ce site.'
+  const {snap,step,ledger}=setup()
+  snap.url='https://www.reddit.com/r/test/comments/sample'
+  snap.observation.text=label+'\n'+('Useful forum content. '.repeat(120))
+  await step('open',{url:snap.url})
+  await assert.rejects(step('cite',{note:'loading problem',quote:label}),/加载错误/)
+  await step('cite',{note:'article',quote:'Useful forum content.'})
+  assert.equal(ledger.report().threads[0].items.length,1)
+  snap.observation.text=label+' Google Account: private@example.org'
+  assert.equal((await step('view')).blocked,'account')
+  await assert.rejects(step('view'))
+})
+
 test('打开超时仅同步原会话一次，准确匹配目标后恢复，禁止重放或引用旧页面',async()=>{
   for (const state of ['ready','wrong','account','drift','blank','lost']) {
     const {browser,snap,step,commands,ledger}=setup()

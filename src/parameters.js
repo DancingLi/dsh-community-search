@@ -32,7 +32,7 @@ export function pageParameters(group) {
     ref:str('Current @eN required for search, click or a cropped screenshot of content'),
     text:str('Localized query required for search, optional match for view'),
     up:{type:'boolean',description:'Scroll upwards'},
-    note:str('Observation and conditions on the current page, required for cite'),
+    note:str('Observation from an actual post or comment, required for cite. Never cite a loading error or site notice.'),
     stance:str('Evidence type',['context','support','against']),
     quote:str('Short exact excerpt from the visible post, up to 240 characters'),
     date:str('Publication date as shown, omit if unknown'),

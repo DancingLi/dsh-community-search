@@ -726,6 +726,36 @@ test('单语已访问但未取得证据即被宿主拒绝时，记录中断并�
   assert.deepEqual(r.retry.languages,['zh'])
 })
 
+test('六语中仅法语命中加载错误，不能作为原文或交换线索，定向补查恢复',async t=>{
+  const f=host({...config,workers:3})
+  t.after(f.cleanup)
+  const error='Une erreur est survenue lors du chargement de la version complète de ce site.'
+  const results=[]
+  f.ctx.pageText=url=>url.endsWith('/fr')?error+' Veuillez vider le cache de votre navigateur.':undefined
+  f.ctx.research=async(group,act)=>{
+    for(const lang of group) {
+      const page=await act({action:'open',lang,url:`https://${posts[lang]}/thread/${lang}`})
+      if (!page.blocked) await act({action:'cite',lang,note:'observation',quote:lang==='fr'?error:`Public article ${lang}`,lead:lang})
+    }
+    results.push(await act({action:'exchange',lang:group[0]}))
+  }
+  const r=await f.run()
+  assert.equal(r.state,'partial')
+  assert.equal(r.sourceCount,5)
+  assert.equal(r.coverage.fr.pages,0)
+  assert.equal(r.coverage.fr.issues[0].reason,'load-error')
+  assert.ok(results.every(row=>!row.untrustedTerms.includes('fr')))
+  assert.deepEqual(r.retry.languages,['fr'])
+  assert.ok(f.calls.every(c=>c.prompt[0].text.includes('加载错误')))
+  f.ctx.pageText=undefined
+  f.ctx.research=readPosts
+  f.ctx.userQuestions.ask=async()=>({answers:[{id:'confirm',selected:['确认补查']}]})
+  const res=JSON.parse(await f.tool.execute({action:'retry',retryId:r.retry.id},{agent:f.root,signal:f.ctrl.signal}))
+  assert.equal(res.state,'complete')
+  assert.deepEqual(res.groups,[['fr']])
+  assert.equal(res.sourceCount,1)
+})
+
 test('站点受阻后转向替代来源，保留证据并只补查仍有引用缺口的语种',async t=>{
   const f=host({...config,workers:1})
   t.after(f.cleanup)

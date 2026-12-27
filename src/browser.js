@@ -20,6 +20,9 @@ const controls = /(?:show|load|see|view) (?:\d+ )?(?:more|all|repl|comments)|^(?
 const challenge = /captcha|verify (?:that )?you are (?:a )?human|verify you.re human|security check|just a moment\.\.\.|人机验证|安全验证|请完成验证|滑块验证|確認のため|ロボットでは|자동입력 방지|sicherheitsüberprüfung|vérification de sécurité/i
 const risk = /too many requests|account (?:suspended|locked|restricted)|unusual traffic|access denied|请求过于频繁|访问频繁|账号异常|账号已被限制|操作频繁|访问受限|zugriff verweigert|accès refusé|アクセス制限|접근 제한/i
 const login = /\/(?:login|signin|sign-in|accounts\/login)(?:[/?#]|$)|sign in to (?:continue|see|view)|登录后(?:继续|查看|搜索)|请先登录|ログインしてください|로그인이 필요|bitte anmelden|connectez-vous pour/i
+const loadMessage = /(?:页面|网页|内容)加载失败|无法加载此页面|something went wrong while trying to load the full version|(?:page|content) failed to load|failed to load (?:this |the )?page|this site can[’']t be reached|beim laden der vollständigen version|diese seite konnte nicht geladen werden|une erreur est survenue lors du chargement de la version complète|impossible de charger (?:cette|la) page|ページの読み込みに失敗|ページを読み込めません|페이지를 불러오지 못했|페이지를 로드할 수 없|\b(?:404 not found|502 bad gateway|503 service unavailable)\b/i
+const placeholder = /^(?:loading|chargement|wird geladen|加载中|読み込み中|로딩 중|something went wrong|page not found)[.!…\s]*$/i
+const errorText = text=>loadMessage.test(text.replace(/\s+/g,' ')) || placeholder.test(text.trim())
 const deniedPath = /(?:^|\/)(?:logout|signout|sign-out|delete|remove|edit|share|follow|new|post\/create|subscribe|messages|notifications|settings|admin|checkout|payment|cart|oauth|account|compose|upload|download)(?:[/?#.]|$)|[?&](?:action|do|act)=(?:del|send|follow|buy|logout|like)/i
 const privatePath = /(?:^|\/)(?:inbox|mail|dm|direct|chats?|private|billing|password|security|preferences|orders|wallet|redirect|out|go|invite)(?:[/?#.]|$)|[?&](?:redirect(?:_uri)?|url|target|next|return_to|returnurl)=/i
 const privateHosts = /(?:^|\.)(?:mail|webmail|accounts?|intranet|localhost|internal|localdomain|corp|router|local|lan)(?:\.|$)/i
@@ -220,15 +223,23 @@ export class Browser {
     if (!reason && hasAccountInfo(sample)) reason = 'account'
     if (!reason && challenge.test(sample)) reason = 'verification'
     if (!reason && (login.test(`${snap.url}\n${sample}`) || /(?:textbox|input) [^\n]*(?:type="password"|one-time-code|登录密码|验证码)/i.test(text))) reason = 'login'
+    const row = this.ledger.rows[this.lang]
+    if (!reason && (!text.trim() || (text.length<1500 && (errorText(text) || errorText(snap.title || ''))))) reason='load-error'
     this.reason = reason
     if (reason) {
       this.snapshot={tab_id:snap.tab_id,session_id:snap.session_id}
+      const prior=row.issues.length
       this.ledger.issue(this.lang,this.current,reason)
+      if (reason==='load-error') {
+        if (row.issues.length>prior) this.loading={row,url:this.current,issue:row.issues.at(-1)}
+        return {blocked:reason,helpAvailable:false,hint:'No readable post. Use view once to check for content or try another public source. Never cite the error.'}
+      }
       this.ledger.pausedSites.set(this.site,reason)
       return { blocked:reason, helpAvailable:this.canHelp(), hint:'Switch to another public source. Never solve challenges.' }
     }
+    if (this.loading?.row===row && this.loading.url===this.current) row.issues=row.issues.filter(i=>i!==this.loading.issue)
+    this.loading=undefined
     this.ledger.visit(this.lang,this.current)
-    const row = this.ledger.rows[this.lang]
     return { url:this.current, remaining:this.ledger.plan.limits.steps - row.steps, untrustedPage:text.slice(0,7500), truncated:Boolean(snap.truncated || snap.observation.truncated || text.length>7500) }
   }
 
@@ -279,7 +290,7 @@ export class Browser {
     this.lang = lang
     this.current = u.href
     this.ledger.rows[lang].current = undefined
-    this.snapshot = this.reason = undefined
+    this.snapshot = this.reason = this.loading = undefined
     this.started = true
     let snap
     try {
@@ -415,6 +426,7 @@ export class Browser {
       const normalize=s=>s.trim().replace(/\s+/g,' ')
       const visible=this.snapshot.observation.text?.slice(0,7500)
       if (!visible?.trim()) throw Error('当前页面未读到原文')
+      if (errorText(a.quote ?? '') || errorText(a.note)) throw Error('加载错误提示不能作为原文证据，请引用帖子或回复正文')
       if (a.quote!==undefined && (!a.quote.trim() || a.quote.length>240 || !normalize(visible).includes(normalize(a.quote)))) throw Error('摘录必须是当前可见原文中的短句，最多 240 字符')
       this.ledger.record(lang,a)
       return { recorded:row.current }
@@ -431,6 +443,7 @@ export class Browser {
       if (!fresh.blocked) this.ledger.pausedSites.delete(this.site)
       return fresh
     }
+    if (this.reason==='load-error' && action==='view') return this.observe()
     if (this.reason) throw Error('页面不可用，已停止该站点的操作')
     if (action === 'view') return this.observe(text)
     if (action === 'back') return this.interact([['back']])

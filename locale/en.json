@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Eight-language community search",
-    "description": "Search Chinese, English, German, French, Japanese, Korean, Spanish and Russian communities. Choose workers, model and effort once per search. Retries and follow-ups reuse that choice. Page text and optional screenshots go to that model and use its quota each round. Incognito is the default. A dedicated standard window shares login state. Diagnostics check GitHub releases and a Browser Skill session without workers. Ask to configure community search to manage dispatch and updates."
+    "description": "Search Chinese, English, German, French, Japanese, Korean, Spanish and Russian communities. Choose workers, model and effort once per search. Retries and follow-ups reuse that choice. Each group uses a dedicated standard window that shares login state and cookies and records browsing history. Page text and optional screenshots go to the selected model and use its quota each round. Diagnostics check GitHub releases and a Browser Skill session without workers. Ask to configure community search to manage dispatch and updates."
   }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Browser, bridge } from './browser.js'
 import { assertRoute, Ledger, maxWorkers, plan } from './search.js'
-import { openExample } from './parameters.js'
+import { browserMode, openExample } from './parameters.js'
 import { browserHint } from './daemon.js'
 
 export function routes(ctx) {
@@ -106,7 +106,7 @@ export async function choose(ctx, parent, signal, config, p, setup = false, args
   const {reasoning}=await modelInfo(ctx,route,signal)
   const choices=ordered(['default',...(reasoning?.efforts ?? []).map(e=>e.id)],config.effort)
   const qs=[{id:'effort',header:'思考等级',question:`${routeKey(route)} 支持以下等级。default 的实际等级为${reasoning?.defaultEffort ?? '未知'}。`,options:options([...choices,'取消'])}]
-  qs.push({id:'dispatch',header:'分派规则', question:'仅在工作区允许时选择自动分派。它会使用已选模型并产生费用。',options:settings(['每次选择','按上述配置自动分派'],config.dispatch==='auto'?'按上述配置自动分派':'每次选择')},
+  qs.push({id:'dispatch',header:'分派规则', question:'仅在工作区允许时选择自动分派。每个新问题确认一次普通窗口和检索范围后，自动使用已保存的模型并产生费用。',options:settings(['每次选择','按上述配置自动分派'],config.dispatch==='auto'?'按上述配置自动分派':'每次选择')},
     updateQuestion(config))
   const answer=await askChoices(ctx,parent,signal,qs)
   const effort = answer('effort')
@@ -155,13 +155,12 @@ async function preparePlan(ctx,exec,args,choice) {
 }
 
 export async function previewPlan(ctx,exec,config,args) {
-  const browserMode=args.browserMode ?? 'incognito'
   const p=plan({...args,workers:args.depth==='quick'?1:config.workers})
   if (!args.selection && config.dispatch!=='auto') return {...p,browserMode,requiresConfirmation:true}
   const choice=await choose(ctx,exec.agent,exec.signal,config,p,false,args)
   const preview=await preparePlan(ctx,exec,args,choice)
   const selection={...choice.route,reasoning_effort:choice.effort,workers:choice.workers}
-  return {...preview.p,browserMode,selection,effectiveEffort:preview.checked.effectiveEffort,requiresConfirmation:!!args.selection || browserMode==='standard'}
+  return {...preview.p,browserMode,selection,effectiveEffort:preview.checked.effectiveEffort,requiresConfirmation:true}
 }
 
 function scopeNotice(p,args) {
@@ -172,7 +171,7 @@ function scopeNotice(p,args) {
     if (extra?.length) sites.push(`${lang} ${extra.join('、')}`)
   }
   const data=p.mode==='semantic'?'网页文字':'网页文字和按需截取的局部截图'
-  const window=args.browserMode==='standard'?'普通专属窗口会共享该浏览器的登录状态并留下浏览记录。':'无痕窗口请保持未登录。'
+  const window='普通专属窗口会共享该浏览器的登录状态和 Cookie，并留下浏览记录。'
   return `检索词会发送给相关网站，问题、${data}会发送给所选模型。${window}人工接管${args.attended?'已开启':'已关闭'}。${sites.length?'补充域名包括 '+sites.join('，')+'。':''}`
 }
 
@@ -265,7 +264,6 @@ export async function dispatch(ctx, state, config, input, exec) {
   const prior=reused?.prior
   const marker={}
   if (!prior) state.searches.set(parent,marker)
-  const browserMode=args.browserMode ?? 'incognito'
   const choice = reused?.choice ?? await choose(ctx,parent,exec.signal,config,plan(args),false,args)
   if (prior && choice.workers>capacity(ctx,parent)) throw Error('可用容量不足以按原人数继续分派，未启动任务')
   if (!choice) return {state:'skipped',message:'没有确定分派方案，未启动子代理。'}
@@ -274,7 +272,7 @@ export async function dispatch(ctx, state, config, input, exec) {
   const expected=prior ?? choice.shown
   if (expected && expected.effectiveEffort!==effectiveEffort) throw Error('模型实际思考等级与首次选择不一致，未启动任务')
   if (expected && expected.images!==checked.images) throw Error('模型图片能力与首次选择不一致，未启动任务')
-  if (!prior && !choice.shown && (args.selection || browserMode==='standard') && !await confirmSelection(ctx,exec,choice,checked,p,'分派',args)) return {state:'skipped',message:'已取消，未启动子代理。'}
+  if (!prior && !choice.shown && !await confirmSelection(ctx,exec,choice,checked,p,'分派',args)) return {state:'skipped',message:'已取消，未启动子代理。'}
   exec.signal.throwIfAborted()
   assertRoute(choice.route,routes(ctx,parent))
   if (capacity(ctx,parent)<p.groups.length) throw Error('可用容量已缩减，请重新选择人数。未启动任务。')
@@ -288,7 +286,7 @@ export async function dispatch(ctx, state, config, input, exec) {
     const id = randomUUID()
     const groupStop=new AbortController()
     const groupSignal=AbortSignal.any([signal,groupStop.signal])
-    const child = new Browser({ledger,idx,locks:state.locks,cli,signal:groupSignal,attachments:ctx.get('attachments'),attended:args.attended === true,browserId:config.browserId,browserMode,abort:()=>stop.abort()})
+    const child = new Browser({ledger,idx,locks:state.locks,cli,signal:groupSignal,attachments:ctx.get('attachments'),attended:args.attended === true,browserId:config.browserId,abort:()=>stop.abort()})
     child.onPause=()=>groupStop.abort()
     const task = {child,live:true,expected:{...checked.agentOptions},verified:false}
     child.onIsolationLost=()=>{
@@ -362,7 +360,6 @@ export async function dispatch(ctx, state, config, input, exec) {
     exec.signal.throwIfAborted()
     const report=ledger.report()
     const workers=groups.map(group=>workerOutcome(group,report.coverage))
-    const denied=workers.some(w=>w.reason==='INCOGNITO_REQUIRED' || w.reason==='BROWSER_ISOLATION_LOST')
     const languages=Object.keys(report.coverage).filter(lang=>{
       if (['blocked','unvisited'].includes(report.coverage[lang].state)) return true
       return groups.some(g=>g.pendingCitations.has(lang) || g.failures.get(lang)==='BROWSER_ISOLATION_LOST')
@@ -379,12 +376,11 @@ export async function dispatch(ctx, state, config, input, exec) {
     }
     const startedWorkers=workers.filter(w=>w.started).length
     const hints=[...new Set(workers.filter(w=>w.reason!=='BROWSER_CLEANUP_FAILED').map(w=>browserHint(w.reason)).filter(Boolean))]
-    const cleanup=workers.some(w=>w.cleanup==='browser')?`部分组关闭失败，请检查本次创建的${browserMode==='standard'?'普通专属窗口':'无痕会话'}。`:''
-    const restore=browserMode==='standard'?'请核对普通窗口的实例和会话标识。':'请检查 Browser Skill 实例及扩展详情中的“允许在无痕模式下运行”，保持未登录。经用户许可可改用 browserMode=standard 重新检索。'
-    const recovery=denied ? `实际启动 ${startedWorkers}/${p.groups.length} 名检索员。${restore}恢复后可直接补查失败语种。` : hints.join('')
+    const cleanup=workers.some(w=>w.cleanup==='browser')?'部分组关闭失败，请检查本次创建的普通专属窗口。':''
+    const recovery=hints.length ? `实际启动 ${startedWorkers}/${p.groups.length} 名检索员。${hints.join('')}` : ''
     const followUp=report.searchId ? `同一搜索需要再分派时直接用 continue 和最新 searchId${report.retry?'，仅补查缺口用 retry 和 retryId=retry.id':''}，沿用原选择，无需再询问。` : ''
     const rows=Object.values(report.coverage)
-    const totals={verifiedWorkers:workers.filter(w=>w.selectionVerified).length,incognitoWorkers:workers.filter(w=>w.diagnostics.incognito).length,
+    const totals={verifiedWorkers:workers.filter(w=>w.selectionVerified).length,standardWorkers:workers.filter(w=>w.diagnostics.browserMode===browserMode).length,
       visitedLanguages:rows.filter(r=>r.pages).length,evidenceLanguages:rows.filter(r=>r.state==='evidence').length,
       uniquePages:new Set(Object.values(ledger.rows).flatMap(row=>[...row.pages])).size,
       exchanges:workers.filter(w=>w.diagnostics.returnedTerms!==undefined).length,exchangesWithLeads:workers.filter(w=>w.diagnostics.returnedTerms>0).length}

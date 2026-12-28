@@ -81,7 +81,7 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(()=>ctx.tools.register({
     name:'community_search',
-    description:'八语社区搜索（含西班牙语 es、俄语 ru）。Use search once per new question. The plugin handles initial selection. For further dispatch on that search use continue with the latest searchId or retry with retryId for gaps. Reuse the original selection without asking again. action=doctor checks GitHub releases, models and a temporary Browser Skill session without workers. Default incognito. With user permission set browserMode=standard for a dedicated normal window. Preview with action=plan and query. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
+    description:'八语社区搜索（含西班牙语 es、俄语 ru）。Use search once per new question. The plugin handles initial selection. For further dispatch use continue with the latest searchId or retry with retryId for gaps. Reuse the original selection without asking again. action=doctor checks GitHub releases, models and a temporary Browser Skill session without workers. Use the dedicated standard window only. Omit browserMode. This window shares login state and cookies and records browsing history. Preview with action=plan and query. Follow workspace delegation rules. Cite originals and disclose gaps. Configure only at user request.',
     parameters:searchParameters,
     output:textOutput,
     async execute(args,exec) {

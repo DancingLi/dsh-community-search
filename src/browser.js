@@ -8,7 +8,7 @@ import { lookup as resolveHost } from 'node:dns/promises'
 import { BlockList } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cleanLink, hasAccountInfo } from './search.js'
-import { pageParameters, validatePage } from './parameters.js'
+import { browserMode, pageParameters, validatePage } from './parameters.js'
 import { readyBrowser } from './daemon.js'
 
 export { readyBrowser }
@@ -56,9 +56,6 @@ export function bridge(config = {},subprocess) {
       signal?.throwIfAborted()
       if (err.code === 'ENOENT') throw Object.assign(Error('找不到 Browser Skill 的 bsk，请检查安装目录或配置 browserPath'),{code:'BROWSER_CLI_NOT_FOUND'})
       const message=String(err.stderr)+String(err.stdout)
-      if (/incognito access is disabled|allow in incognito|incognito_(?:disabled|not_allowed|required)|incognito (?:is )?not supported/i.test(message)) {
-        throw Object.assign(Error('Browser Skill 需要扩展的无痕访问权限。未使用普通窗口，请在扩展详情检查“允许在无痕模式下运行”。'),{code:'INCOGNITO_REQUIRED'})
-      }
       if (/automatic daemon startup (?:failed|is disabled)|cannot start an independent Windows daemon/i.test(message)) {
         const missing=args[0]==='status' && /ensure daemon is running: automatic daemon startup is disabled \(BSK_AUTO_START=0\)/i.test(message)
         throw Object.assign(Error('Browser Skill 后台服务不可用，请检查 bsk status'),{code:'BROWSER_DAEMON_UNAVAILABLE',missing})
@@ -108,16 +105,17 @@ function contentLabel(snap,ref) {
 }
 
 const connectionErrors = new Set(['BROWSER_CLI_NOT_FOUND','BROWSER_DAEMON_UNAVAILABLE','BROWSER_DISCONNECTED'])
-const noSession = new Set(['INCOGNITO_REQUIRED',...connectionErrors])
+
+function standardWindow(receipt) {
+  return receipt?.incognito===undefined || receipt.incognito===false
+}
 
 function validId(value) {
   return typeof value==='string' && /^[^-\s\p{C}][^\s\p{C}]*$/u.test(value)
 }
 
 export class Browser {
-  constructor({ledger, idx, locks, cli, signal, attachments, attended = false, browserId, browserMode='incognito', abort, lookup=resolveHost}) {
-    if (!['incognito','standard'].includes(browserMode)) throw Error('无效的浏览器模式')
-    this.incognito=browserMode==='incognito'
+  constructor({ledger, idx, locks, cli, signal, attachments, attended = false, browserId, abort, lookup=resolveHost}) {
     Object.assign(this,{ledger,idx,locks,cli,signal,attachments,attended,browserId,abort,lookup})
     this.langs = ledger.plan.groups[idx]
     this.parameters = pageParameters(this.langs)
@@ -131,8 +129,7 @@ export class Browser {
   }
 
   isolationError() {
-    return this.incognito ? Object.assign(Error('无法确认无痕会话'),{code:'INCOGNITO_REQUIRED'}) :
-      Object.assign(Error('无法确认普通专属窗口的会话或实例'),{code:'BROWSER_IDENTITY_MISMATCH'})
+    return Object.assign(Error('无法确认普通专属窗口的会话或实例'),{code:'BROWSER_IDENTITY_MISMATCH'})
   }
 
   profile() {
@@ -140,12 +137,12 @@ export class Browser {
     if (this.session) return []
     const selector=this.browserId ?? ''
     if (typeof selector!=='string' || selector.trim()!==selector || /^-|\p{C}/u.test(selector)) throw this.isolationError()
-    return [...(this.incognito ? ['--incognito'] : []),...(selector ? ['--browser',selector] : [])]
+    return selector ? ['--browser',selector] : []
   }
 
   async bindSession(info) {
     const instance=info?.browser_instance_id
-    if (!validId(info?.session_id) || !validId(instance) || (info.incognito!==undefined && info.incognito!==this.incognito)) throw this.isolationError()
+    if (!validId(info?.session_id) || !validId(instance) || !standardWindow(info)) throw this.isolationError()
     if (this.browserId && this.browserId!==instance) {
       if (this.diagnostics.browser?.connected) throw this.isolationError()
       const browsers=await this.cli(['browsers'],this.signal)
@@ -178,7 +175,7 @@ export class Browser {
     try {
       info=await this.invoke(['session','start','--no-focus',...profile],false)
     } catch (err) {
-      this.started=!noSession.has(err.code)
+      this.started=!connectionErrors.has(err.code)
       if (/user_aborted/i.test(err.message)) this.abort?.()
       throw err
     }
@@ -186,7 +183,7 @@ export class Browser {
     await this.bindSession(info)
     this.signal?.throwIfAborted()
     this.isolationFailed=false
-    this.diagnostics.incognito=this.incognito
+    this.diagnostics.browserMode=browserMode
   }
 
   async close() {
@@ -208,12 +205,12 @@ export class Browser {
     const receipt=await this.cli([...args,...this.binding(),...bind], this.signal)
     if (this.session && ((receipt?.session_id!==undefined && receipt.session_id!==this.session) ||
         (receipt?.browser_instance_id!==undefined && receipt.browser_instance_id!==this.instance) ||
-        (receipt?.incognito!==undefined && receipt.incognito!==this.incognito))) throw this.isolationError()
+        !standardWindow(receipt))) throw this.isolationError()
     return receipt
   }
 
   inspect(snap) {
-    if (!validId(snap?.session_id) || (!this.session && snap.incognito!==undefined && snap.incognito!==this.incognito)) throw this.isolationError()
+    if (!validId(snap?.session_id) || !standardWindow(snap)) throw this.isolationError()
     if (!snap.observation) throw Error('无法确认浏览器会话，请重新观察')
     this.session = snap.session_id
     this.snapshot = snap
@@ -305,8 +302,8 @@ export class Browser {
       this.signal?.throwIfAborted()
       return this.inspect(snap)
     } catch (err) {
-      if (!snap && !this.session && noSession.has(err.code)) this.started=false
-      this.ledger.issue(lang,u.href,err.code==='INCOGNITO_REQUIRED'?'incognito-required':/timeout|timed_out/i.test(err.message)?'timeout':'unavailable')
+      if (!snap && !this.session && connectionErrors.has(err.code)) this.started=false
+      this.ledger.issue(lang,u.href,/timeout|timed_out/i.test(err.message)?'timeout':'unavailable')
       this.reason = 'unavailable'
       this.unavailable.add(site)
       this.locks.delete(site)
@@ -339,7 +336,7 @@ export class Browser {
       for (const command of commands) await this.invoke(command)
     } catch (err) {
       this.signal?.throwIfAborted()
-      if (['INCOGNITO_REQUIRED','BROWSER_IDENTITY_MISMATCH'].includes(err.code) || String(err.message).includes('user_aborted')) throw err
+      if (err.code==='BROWSER_IDENTITY_MISMATCH' || String(err.message).includes('user_aborted')) throw err
       return { warning:'Action uncertain. Inspected state, never replay blindly.', ...await this.observe() }
     }
     return this.observe()
@@ -365,7 +362,7 @@ export class Browser {
       }
       return result
     } catch (err) {
-      if (['INCOGNITO_REQUIRED','BROWSER_IDENTITY_MISMATCH'].includes(err.code)) {
+      if (err.code==='BROWSER_IDENTITY_MISMATCH') {
         this.isolationLost=true
         this.snapshot=this.current=this.lang=this.reason=undefined
         for (const assigned of this.langs) this.ledger.rows[assigned].current=undefined

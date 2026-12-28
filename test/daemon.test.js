@@ -113,7 +113,7 @@ test('托管启动等待有上限，仍在启动的进程不重复拉起，失�
   await assert.rejects(f.ready(),{code:'BROWSER_DAEMON_UNAVAILABLE'})
 })
 
-test('协议一致但不支持无痕隔离时停止',async()=>{
+test('后台和扩展协议一致但低于支持版本时停止',async()=>{
   const legacy=fixture({...online,protocol_version:'1.9',browsers:[{...instance,extension_protocol_version:'1.9'}]})
   await assert.rejects(legacy.ready(),{code:'BROWSER_PROTOCOL_MISMATCH'})
 })
@@ -122,12 +122,12 @@ test('探测后的实例编号不能重新解释为标签',async()=>{
   const calls=[]
   const cli=async args=>{
     calls.push(args)
-    if (args[0]==='session') return {session_id:'private-session',browser_instance_id:'other',incognito:true}
+    if (args[0]==='session') return {session_id:'private-session',browser_instance_id:'other',incognito:false}
     if (args[0]==='browsers') return [{instance_id:'other',label:instance.instance_id}]
   }
   cli.ready=fixture(online).ready
   const b=new Browser({ledger:new Ledger(plan({query:'test'})),idx:0,locks:new Map(),cli,browserId:instance.label})
-  try {await assert.rejects(b.start(),{code:'INCOGNITO_REQUIRED'})} finally {await b.close()}
+  try {await assert.rejects(b.start(),{code:'BROWSER_IDENTITY_MISMATCH'})} finally {await b.close()}
   assert.deepEqual(calls.map(args=>args[0]),['session','close'])
   assert.ok(calls[0].includes(instance.instance_id))
   assert.deepEqual(calls[1],['close','--scope',b.scope])

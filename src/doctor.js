@@ -1,7 +1,7 @@
 import { Browser, bridge } from './browser.js'
 import { browserHint } from './daemon.js'
 import { capacity, preflight, routes } from './dispatch.js'
-import { pageParameters, searchParameters } from './parameters.js'
+import { browserMode, pageParameters, searchParameters } from './parameters.js'
 import { Ledger, maxWorkers, plan } from './search.js'
 import { releaseInfo } from './update.js'
 
@@ -14,6 +14,7 @@ function schemas(ctx,agent,groups) {
   const searchFields=fields(search),pageFields=fields(pages[0])
   const valid=searchFields===fields(searchParameters) && shape(search,Object.keys(searchParameters.properties)) &&
     ['doctor','retry','continue'].every(action=>search.properties.action.enum?.includes(action)) &&
+    search.properties.browserMode.enum?.length===1 && search.properties.browserMode.enum[0]===browserMode && search.properties.browserMode.default===browserMode &&
     search.properties.languages.items?.enum?.join(',')===searchParameters.properties.languages.items.enum.join(',') &&
     pages.every((page,i)=>fields(page)===14 && shape(page,['action','lang','url','note','quote','lead']) &&
       page.required?.includes('action') && page.required.includes('lang') && page.properties.lang.enum?.join(',')===groups[i].join(','))
@@ -53,11 +54,11 @@ async function inspectModel(ctx,agent,signal,config,args,p) {
   }
 }
 
-async function inspectBrowser(ctx,config,signal,p,browserMode='incognito') {
+async function inspectBrowser(ctx,config,signal,p) {
   let b,reason,cleanup='not-needed'
   try {
     const cli=bridge(config,ctx.get('subprocess'))
-    b=new Browser({ledger:new Ledger(p),idx:0,locks:new Map(),cli,browserId:config.browserId,browserMode,signal})
+    b=new Browser({ledger:new Ledger(p),idx:0,locks:new Map(),cli,browserId:config.browserId,signal})
     await b.start()
   } catch (err) {
     reason=browserHint(err.code)?err.code:'BROWSER_START_FAILED'
@@ -68,7 +69,7 @@ async function inspectBrowser(ctx,config,signal,p,browserMode='incognito') {
     }
   }
   signal.throwIfAborted()
-  return {...b?.diagnostics.browser,mode:browserMode,incognito:b?.diagnostics.incognito===true,cleanup,reason,guidance:browserHint(reason)}
+  return {...b?.diagnostics.browser,mode:browserMode,cleanup,reason,guidance:browserHint(reason)}
 }
 
 export async function doctor(ctx,state,config,args,exec) {
@@ -82,7 +83,7 @@ export async function doctor(ctx,state,config,args,exec) {
   signal.throwIfAborted()
   state.stops.add(stop)
   try {
-    const checks=await Promise.allSettled([releaseInfo(signal),inspectModel(ctx,exec.agent,signal,config,args,p),inspectBrowser(ctx,config,signal,p,args.browserMode)])
+    const checks=await Promise.allSettled([releaseInfo(signal),inspectModel(ctx,exec.agent,signal,config,args,p),inspectBrowser(ctx,config,signal,p)])
     signal.throwIfAborted()
     const [release,model,browser]=checks.map(check=>{
       if (check.status==='rejected') throw check.reason

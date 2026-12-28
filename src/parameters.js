@@ -3,9 +3,10 @@ import { catalog } from './search.js'
 const str = (description, values) => ({type:'string',description,...(values ? {enum:values} : {})})
 const object = (properties,required=[]) => ({type:'object',properties,required,additionalProperties:false})
 const langs = Object.keys(catalog)
+export const browserMode = 'standard'
 
 export const searchParameters = object({
-  action:{...str('Start a new search once. For the same search use retry for gaps or continue for further research, with the latest ID and no new selection or confirmation. doctor checks GitHub releases, models and groups, may start Browser Skill and tests the selected browser mode. No site navigation or workers. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','continue','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
+  action:{...str('Start a new search once. For the same search use retry for gaps or continue for further research, with the latest ID and no new selection or confirmation. doctor checks GitHub releases, models and groups, and may start Browser Skill to test a temporary standard window. No site navigation or workers. plan, sources, status and check_update launch no workers. configure and configure_updates open settings.', ['search','retry','continue','plan','doctor','sources','status','configure','configure_updates','check_update']),default:'search'},
   retryId:str('For retry only. Pass the last retry.id with no other search parameters.'),
   searchId:str('For continue only. Pass the latest searchId and optionally languages from the initial search. Valid once for 15 minutes in this session.'),
   query:str('Required for search and plan. Public question only, 1–1000 characters. Never put model settings here.'),
@@ -21,7 +22,7 @@ export const searchParameters = object({
   },['tree','tasks']),description:'For doctor/plan/search with Timeline, map each requested language to its assigned task ID. IDs use 1–80 letters, digits or _ . : # -.'},
   depth:str('deep exchanges leads. quick uses one worker.',['deep','quick']),
   mode:str('hybrid uses screenshots only when needed.',['hybrid','semantic','visual']),
-  browserMode:{...str('For doctor/plan/search. Default incognito. With user permission choose standard for a dedicated agent window sharing browser login state. No automatic fallback.',['incognito','standard']),default:'incognito'},
+  browserMode:{...str('Omit this field. For compatibility, doctor, plan and search accept only standard. Dedicated windows share login state, cookies and browsing history.',[browserMode]),default:browserMode},
   attended:{type:'boolean',description:'Offer interactive help with verification. Default skip.'}
 })
 
@@ -72,6 +73,7 @@ function unknownField(key,schema,field,prefix) {
 
 function validate(value,schema,field) {
   const invalid=()=>{
+    if (field==='browserMode') fail('INVALID_FIELD','请省略 browserMode。仅支持普通专属窗口 standard，会共享登录状态和 Cookie 并留下浏览记录。')
     if (field==='languages') fail('INVALID_FIELD',`languages 需要非空数组，如 ["zh","en"]，仅支持 ${langs.join(', ')}`)
     const options=schema.enum ? `，可选 ${schema.enum.join(', ')}` : ''
     fail('INVALID_FIELD',`${field} 需要 ${schema.type}${options}`)

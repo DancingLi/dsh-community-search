@@ -10,8 +10,8 @@ const messages={
   BROWSER_DISCONNECTED:'请启动浏览器并检查 Browser Skill 扩展连接。',
   BROWSER_SELECTION_REQUIRED:'请用 bsk browsers 核对实例，配置唯一的 browserId 或标签。',
   BROWSER_PROTOCOL_MISMATCH:'请核对 Browser Skill 后台和浏览器扩展的版本与协议。',
-  INCOGNITO_REQUIRED:'请确认所选扩展已允许在无痕模式下运行。经用户同意，也可将 browserMode 设为 standard，使用共享登录状态的普通专属窗口。',
-  BROWSER_IDENTITY_MISMATCH:'浏览器实例、会话标识或窗口模式与请求不符，请核对 Browser Skill 连接。',
+  BROWSER_IDENTITY_MISMATCH:'无法确认普通专属窗口的浏览器实例或会话标识，请核对 Browser Skill 连接。',
+  BROWSER_ISOLATION_LOST:'浏览器实例、会话标识或窗口类型已变化，已停止受影响的检索组。',
   BROWSER_START_FAILED:'无法确认浏览器会话，请检查 Browser Skill 的连接和窗口权限。',
   BROWSER_CLEANUP_FAILED:'无法确认测试会话已关闭，请检查本次创建的浏览器窗口。'
 }

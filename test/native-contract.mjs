@@ -41,6 +41,11 @@ Browser.prototype.start=async function(){this.cli=()=>assert.fail('offline only'
 const ctx={
   tools, effect:fn=>fn(), on(event,fn){if(event==='agent/created') created=fn}, get(key){return this[key]},
   subagentModelSelection:{allowedRoutes:()=>[route]},
+  userQuestions:{ask:async({questions})=>{
+    assert.deepEqual(questions.map(q=>q.id),['confirm'])
+    assert.match(questions[0].question,/普通专属窗口.*登录状态.*Cookie.*浏览记录/)
+    return {answers:[{id:'confirm',selected:['确认分派']}]}
+  }},
   llm:{resolveModelInfo:async()=>({}),resolveCallConfig:async spec=>spec},
   subagents:{
     rootOf:()=>root,capacityOf:()=>({running:0,limit:8}),resolveMaxDepth:()=>1,
@@ -66,12 +71,15 @@ assert.deepEqual(search.properties.selection.properties.workers.enum,[1,2,3,4,5,
 assert.deepEqual(validateJsonSchemaValue(search,{action:'continue',searchId:'id',languages:['es','ru']},''),[])
 assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor'},''),[])
 assert.deepEqual(validateJsonSchemaValue(search,{action:'doctor',browserMode:'standard'},''),[])
+assert.deepEqual(search.properties.browserMode.enum,['standard'])
+assert.ok(validateJsonSchemaValue(search,{action:'doctor',browserMode:'incognito'},'').length)
 assert.match(search.properties.languages.description,/\["zh"/)
 assert.deepEqual(search.properties.selection.required,['provider','model','reasoning_effort','workers'])
 assert.deepEqual(Object.keys(search.properties.timeline.properties.tasks.properties),languages)
 const input={query:'offline',languages}
 assert.deepEqual(validateJsonSchemaValue(search,input,''),[])
 const result=JSON.parse(await tools.get('community_search',root).execute(input,{agent:root,signal:AbortSignal.timeout(10000)}))
+assert.equal(result.browserMode,'standard')
 assert.equal(pages.length,8,JSON.stringify(result.workers))
 assert.deepEqual(pages.flatMap(p=>p.properties.lang.enum).sort(),[...languages].sort())
 for(const schema of pages) {

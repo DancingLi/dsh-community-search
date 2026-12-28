@@ -65,7 +65,7 @@ function host(prefs=config) {
     get(name){return this[name]},
     subagentModelSelection:{allowedRoutes:()=>[cheap],defaultRoute:()=>cheap},
     llm:{ resolveCallConfig:async x=>x, resolveModelInfo:async()=>({reasoning:{efforts:[{id:'low'},{id:'high'}]}}) },
-    userQuestions:{ask:async()=>({answers:[]})}
+    userQuestions:{ask:async({questions})=>({answers:prefs.dispatch==='auto' && questions[0].id==='confirm' ? [{id:'confirm',selected:['确认分派']}] : []})}
   }
   plugin.apply(ctx,prefs)
   const tool=tools.get('community_search')
@@ -97,7 +97,9 @@ for(const workers of [1,3,6,8]) test(`${workers} 人八语隔离检索首调完�
   assert.equal(report.state,'complete')
   assert.equal(report.threads.length,8)
   assert.equal(report.workers.length,workers)
-  assert.equal(f.browserCalls.filter(a=>a[0]==='session' && a.includes('--incognito')).length,workers)
+  assert.equal(f.browserCalls.filter(a=>a[0]==='session').length,workers)
+  assert.ok(f.browserCalls.every(a=>!a.includes('--incognito')))
+  assert.equal(report.browserMode,'standard')
   assert.equal(f.browserCalls.filter(a=>a[0]==='close').length,workers)
   for (const w of report.workers) {
     assert.deepEqual(w.diagnostics.firstFields,['action','lang','url'])
@@ -185,12 +187,13 @@ test('doctor 无需问题，不访问网页或调用模型，缺少明确选择�
   assert.equal(r.model.state,'needs-selection')
   assert.equal(r.model.availableWorkers,3)
   assert.equal(r.timeline.state,'not-provided')
-  assert.equal(r.browser.incognito,true)
+  assert.equal(r.browser.mode,'standard')
+  assert.ok(!('incognito' in r.browser))
   assert.equal(r.browser.cleanup,'closed')
   assert.equal(f.releases,1)
   assert.equal(f.calls.length,0)
   assert.deepEqual(f.browserCalls.map(a=>a[0]),['session','close'])
-  assert.ok(f.browserCalls[0].includes('--no-focus') && f.browserCalls[0].includes('--incognito'))
+  assert.ok(f.browserCalls[0].includes('--no-focus') && !f.browserCalls[0].includes('--incognito'))
   assert.deepEqual(f.browserCalls[1],['close','--session',f.browserCalls[0].at(-1)])
 })
 
@@ -217,7 +220,7 @@ test('doctor 分别报告容量、模型、思考等级与配置解析异常，�
     const r=await f.doctor({selection:{...doctorSelection,...extra}})
     assert.equal(r.model.reason,reason)
     assert.equal(r.state,'blocked')
-    assert.equal(r.browser.incognito,true)
+    assert.equal(r.browser.mode,'standard')
     assert.doesNotMatch(JSON.stringify(r),/private/)
   }
   f.ctx.llm.resolveCallConfig=async()=>{throw Error('private host')}
@@ -229,16 +232,16 @@ test('doctor 分别报告容量、模型、思考等级与配置解析异常，�
   assert.equal(f.calls.length,0)
 })
 
-test('doctor 无痕拒绝不误清理，版本离线和服务异常不泄露主机信息',async t=>{
+test('doctor 浏览器断开不误清理，版本离线和服务异常不泄露主机信息',async t=>{
   const f=doctorHost(t,config)
   globalThis.fetch.mock.mockImplementation(async()=>{throw Error('private host')})
-  f.ctx.denyIncognito=true
+  f.ctx.startError=Object.assign(Error('private host'),{code:'BROWSER_DISCONNECTED'})
   const r=await f.doctor()
   assert.equal(r.state,'blocked')
   assert.equal(r.model.state,'ready')
   assert.equal(r.release.state,'unknown')
-  assert.equal(r.browser.reason,'INCOGNITO_REQUIRED')
-  assert.match(r.browser.guidance,/无痕/)
+  assert.equal(r.browser.reason,'BROWSER_DISCONNECTED')
+  assert.match(r.browser.guidance,/连接/)
   assert.equal(r.browser.cleanup,'not-needed')
   assert.deepEqual(f.browserCalls.map(a=>a[0]),['session'])
   f.ctx.startError=Object.assign(Error('private device'),{code:'PRIVATE_SECRET'})
@@ -264,7 +267,7 @@ test('doctor 对清理失败或主工具缺字段给出阻断状态，不伪报�
   assert.equal(f.calls.length,0)
 })
 
-test('检索回执按网址去重，统计模型、无痕、语言及有返回词的交换',async t=>{
+test('检索回执按网址去重，统计模型、普通窗口、语言及有返回词的交换',async t=>{
   const f=host({...config,workers:3})
   t.after(f.cleanup)
   f.ctx.research=async(group,act)=>{
@@ -272,7 +275,7 @@ test('检索回执按网址去重，统计模型、无痕、语言及有返回�
     await act({action:'exchange',lang:group[0]})
   }
   const report=await f.run()
-  assert.deepEqual(report.totals,{verifiedWorkers:3,incognitoWorkers:3,visitedLanguages:8,evidenceLanguages:8,uniquePages:8,exchanges:3,exchangesWithLeads:3})
+  assert.deepEqual(report.totals,{verifiedWorkers:3,standardWorkers:3,visitedLanguages:8,evidenceLanguages:8,uniquePages:8,exchanges:3,exchangesWithLeads:3})
   assert.deepEqual(report.workers.map(w=>w.diagnostics.returnedTerms),[5,5,6])
   f.ctx.startError=Object.assign(Error('private device'),{code:'PRIVATE_SECRET'})
   const bad=await f.run()
@@ -281,26 +284,57 @@ test('检索回执按网址去重，统计模型、无痕、语言及有返回�
   assert.equal(bad.totals.verifiedWorkers+bad.totals.uniquePages+bad.totals.exchanges,0)
 })
 
-test('普通会话自检和计划明确显示浏览方式，默认无痕受拒后不静默切换',async t=>{
+test('自检和预览默认使用普通窗口，显式指定 standard 结果相同',async t=>{
   const f=doctorHost(t,config)
   f.ctx.denyIncognito=true
-  const denied=await f.doctor()
-  assert.equal(denied.browser.reason,'INCOGNITO_REQUIRED')
-  assert.match(denied.browser.guidance,/standard/)
-  assert.equal(f.browserCalls.length,1)
-  const p=await f.run({action:'plan',browserMode:'standard'})
+  const p=await f.run({action:'plan'})
   assert.equal(p.browserMode,'standard')
   assert.equal(p.requiresConfirmation,true)
-  assert.equal(f.browserCalls.length,1)
+  assert.deepEqual(await f.run({action:'plan',browserMode:'standard'}),p)
+  assert.equal(f.browserCalls.length,0)
+  const report=await f.doctor()
   f.ctx.startFields={incognito:false}
-  const report=await f.doctor({browserMode:'standard'})
+  assert.deepEqual(await f.doctor({browserMode:'standard'}),report)
   assert.equal(report.state,'ready')
   assert.equal(report.browser.mode,'standard')
-  assert.equal(report.browser.incognito,false)
   assert.equal(report.browser.cleanup,'closed')
-  assert.ok(!f.browserCalls[1].includes('--incognito') && f.browserCalls[1].includes('--no-focus'))
+  assert.deepEqual(f.browserCalls.map(a=>a[0]),['session','close','session','close'])
+  assert.ok(f.browserCalls.every(a=>!a.includes('--incognito')))
   assert.equal(f.calls.length,0)
-  await assert.rejects(f.run({browserMode:'normal'}),/browserMode/)
+})
+
+test('旧模式或无效模式在问答、联网和浏览前被拒绝',async t=>{
+  const f=doctorHost(t,config)
+  for(const browserMode of ['incognito','normal']) {
+    for (const action of ['plan','search']) await assert.rejects(f.run({action,browserMode}),/browserMode.*standard/)
+    await assert.rejects(f.doctor({browserMode}),/browserMode.*standard/)
+  }
+  assert.equal(f.releases+f.browserCalls.length+f.calls.length,0)
+})
+
+test('自检识别仍注册了过期模式的工具定义',async t=>{
+  const f=doctorHost(t,config)
+  const parameters=structuredClone(f.tool.parameters)
+  parameters.properties.browserMode.enum=['incognito','standard']
+  f.ctx.tools.get=()=>({parameters})
+  const report=await f.doctor()
+  assert.equal(report.state,'blocked')
+  assert.equal(report.schemas.valid,false)
+})
+
+test('已保存自动分派方案时，首次普通窗口告知可取消，取消后不启动浏览器',async t=>{
+  const f=host()
+  t.after(f.cleanup)
+  let asks=0
+  f.ctx.userQuestions.ask=async({questions})=>{
+    asks++
+    assert.deepEqual(questions.map(q=>q.id),['confirm'])
+    assert.match(questions[0].question,/普通专属窗口.*登录状态.*Cookie.*浏览记录/)
+    return {answers:[]}
+  }
+  assert.equal((await f.run()).state,'skipped')
+  assert.equal(asks,1)
+  assert.equal(f.browserCalls.length+f.calls.length,0)
 })
 
 test('普通搜索保留显式确认、实例、分组和专属会话，未声明无痕的真实格式可用',async t=>{
@@ -316,7 +350,7 @@ test('普通搜索保留显式确认、实例、分组和专属会话，未声�
   const report=await f.run({browserMode:'standard',mode:'semantic'})
   assert.equal(report.state,'complete')
   assert.equal(report.browserMode,'standard')
-  assert.equal(report.totals.incognitoWorkers,0)
+  assert.equal(report.totals.standardWorkers,3)
   assert.equal(report.totals.verifiedWorkers,3)
   assert.equal(report.sourceCount,8)
   assert.equal(prompts.length,1)
@@ -379,22 +413,22 @@ test('普通模式拒绝创建时或浏览期间的实例、会话和模式漂�
   }
 })
 
-test('无痕不可用时在启动计费子代理前停止，报告明确区分浏览器权限',async t=>{
+test('扩展没有无痕权限时默认搜索可取证并关闭全部普通窗口',async t=>{
   const f=host()
   t.after(f.cleanup)
   f.ctx.denyIncognito=true
+  f.ctx.research=readPosts
   const r=await f.run()
-  assert.equal(f.calls.length,0)
-  assert.equal(r.state,'blocked')
-  assert.ok(r.workers.every(w=>w.reason==='INCOGNITO_REQUIRED'))
-  assert.ok(Object.values(r.coverage).every(c=>c.state==='blocked' && c.issues[0]?.reason==='INCOGNITO_REQUIRED'))
-  assert.equal(r.startedWorkers,0)
-  assert.match(r.guidance,/允许在无痕模式下运行.*补查/)
-  assert.ok(!f.browserCalls.some(a=>a[0]==='open'))
-  assert.ok(!f.browserCalls.some(a=>a[0]==='close'))
+  assert.equal(r.state,'complete')
+  assert.equal(r.sourceCount,8)
+  assert.equal(r.startedWorkers,2)
+  assert.equal(r.totals.standardWorkers,2)
+  assert.doesNotMatch(JSON.stringify(r),/incognito|无痕/i)
+  assert.ok(f.browserCalls.every(a=>!a.includes('--incognito')))
+  assert.equal(f.browserCalls.filter(a=>a[0]==='close').length,2)
 })
 
-for(const changed of [{incognito:false},{browser_instance_id:'private-browser'},{session_id:'private-session'}]) test(`运行时 ${Object.keys(changed)[0]} 异常仅停止本组，保留已取证语种及并行组`,async t=>{
+for(const changed of [{incognito:true},{browser_instance_id:'private-browser'},{session_id:'private-session'}]) test(`运行时 ${Object.keys(changed)[0]} 异常仅停止本组，保留已取证语种及并行组`,async t=>{
   const f=host()
   t.after(f.cleanup)
   const stopped=Promise.withResolvers()
@@ -403,9 +437,10 @@ for(const changed of [{incognito:false},{browser_instance_id:'private-browser'},
   f.ctx.workerStop=spec=>spec.signal.aborted ? stopReason:'completed'
   f.ctx.research=async(group,act)=>{
     if (group.includes('zh')) {
-      await readPosts(['zh'],act)
-      await assert.rejects(act({action:'open',lang:'de',url:`https://${posts.de}/lost`}))
-      stopped.resolve()
+      try {
+        await readPosts(['zh'],act)
+        await assert.rejects(act({action:'open',lang:'de',url:`https://${posts.de}/lost`}))
+      } finally { stopped.resolve() }
       await assert.rejects(act({action:'open',lang:'ja',url:`https://${posts.ja}/later`}))
     } else {
       await stopped.promise
@@ -506,8 +541,9 @@ test('显式分派一次告知传输、接管和附加域名，补查免问，�
     questions.push(q.question)
     return {answers:[{id:'confirm',selected:[q.options[0].label]}]}
   }
-  f.ctx.denyIncognito=true
+  f.ctx.startError=Object.assign(Error('offline'),{code:'BROWSER_DISCONNECTED'})
   const result=await f.run({selection:doctorSelection,sites:['shared.example.org'],sitesByLanguage:{fr:['french.example.org']},attended:true})
+  f.ctx.startError=null
   await f.tool.execute({action:'retry',retryId:result.retry.id},{agent:f.root,signal:f.ctrl.signal})
   assert.equal(questions.length,1)
   assert.match(questions[0],/补查/)
@@ -517,11 +553,12 @@ test('显式分派一次告知传输、接管和附加域名，补查免问，�
     assert.match(q,/shared.example.org/)
     assert.match(q,/fr.*french.example.org/)
   }
-  assert.match(f.tool.description,/doctor.*GitHub.*incognito/)
+  assert.match(f.tool.description,/doctor.*GitHub.*standard/)
+  assert.doesNotMatch(f.tool.description,/incognito|无痕/i)
   assert.match(f.tool.parameters.properties.action.description,/GitHub/)
 })
 
-test('无痕关闭失败保留原文、提示检查本次会话且不重复采集',async t=>{
+test('普通窗口关闭失败保留原文、提示检查本次会话且不重复采集',async t=>{
   const f=host()
   t.after(f.cleanup)
   f.ctx.research=readPosts
@@ -531,7 +568,7 @@ test('无痕关闭失败保留原文、提示检查本次会话且不重复采�
   assert.equal(r.state,'partial')
   assert.equal(r.retry,undefined)
   assert.ok(r.workers.every(w=>w.state==='partial' && w.cleanup==='browser' && w.reason==='BROWSER_CLEANUP_FAILED'))
-  assert.match(r.guidance,/本次.*无痕会话/)
+  assert.match(r.guidance,/本次.*普通专属窗口/)
   assert.doesNotMatch(JSON.stringify(r),/private account/)
 })
 
@@ -915,7 +952,7 @@ test('一次选择覆盖普通窗口、定向补查和继续检索，恢复首�
     assert.ok(questions[1].options.some(o=>o.label==='demo / other · high'))
     return {answers:[{id:'workers',selected:['2']},{id:'route',selected:['demo / other · high']}]}
   }
-  const input={languages:['zh','en'],browserMode:'standard',mode:'semantic',sitesByLanguage:{zh:['zh.example.org']},timeline:{tree:'test',tasks:{zh:'first',en:'second'}}}
+  const input={languages:['zh','en'],mode:'semantic',sitesByLanguage:{zh:['zh.example.org']},timeline:{tree:'test',tasks:{zh:'first',en:'second'}}}
   f.ctx.research=async(group,act)=>{if (group[0]==='en')await readPosts(group,act)}
   const first=await f.run(input)
   assert.equal(asks,1)
@@ -931,6 +968,7 @@ test('一次选择覆盖普通窗口、定向补查和继续检索，恢复首�
   assert.equal(next.workerCount,2)
   assert.deepEqual(next.groups,[['zh'],['en']])
   assert.equal(next.reusedSelection,true)
+  assert.deepEqual([first,retry,next].map(r=>r.browserMode),['standard','standard','standard'])
   assert.match(f.calls.at(-2).prompt[0].text,/zh.example.org/)
   assert.deepEqual(next.workers[0].timeline.tasks,['first'])
   assert.ok(f.calls.every(x=>x.agentOptions.model==='other' && x.agentOptions.reasoningEffort==='high'))
@@ -1077,6 +1115,7 @@ test('结构化选择缺项、未知、越权、超额或取消时不得回落�
     [{selection:s,depth:'quick'},/人数|quick/],
     [{selection:s,action:'configure'},/selection/]
   ])await assert.rejects(f.run(args),error)
+  f.ctx.userQuestions.ask=async()=>({answers:[]})
   assert.equal((await f.run({selection:s})).state,'skipped')
   f.ctx.userQuestions=undefined
   await assert.rejects(f.run({selection:s}),/问答/)

@@ -18,6 +18,18 @@ function rejects(call,code,pattern) {
   })
 }
 
+test('浏览器参数只兼容普通专属窗口，省略即可，旧值在调用前被拒绝',()=>{
+  const field=searchParameters.properties.browserMode
+  assert.deepEqual(field.enum,['standard'])
+  assert.equal(field.default,'standard')
+  assert.doesNotMatch(JSON.stringify(searchParameters),/incognito|无痕/i)
+  for (const args of [{query},{action:'plan',query},{action:'doctor'}]) {
+    validateSearch(args)
+    validateSearch({...args,browserMode:'standard'})
+    rejects(()=>validateSearch({...args,browserMode:'incognito'}),'INVALID_FIELD',/browserMode.*standard/)
+  }
+})
+
 test('空参错误提供可执行的首调示例，页面只列本组语言',()=>{
   rejects(()=>validateSearch({}),'MISSING_FIELD',/query.*\{"action":"plan","query":"[^"]+"\}/)
   const example=/action.*lang.*de.*ko.*\{"action":"open","lang":"de","url":"https:\/\/[^"]+"\}/
